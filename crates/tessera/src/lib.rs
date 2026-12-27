@@ -1,0 +1,32 @@
+//! **Tessera** — A modern, unrestricted, GPU-accelerated Rust UI engine built for Windows.
+
+pub mod app;
+
+pub use tessera_anim as anim;
+pub use tessera_core as core;
+pub use tessera_lang as lang;
+pub use tessera_render as render;
+pub use tessera_theme as theme;
+pub use tessera_ui as ui;
+pub use tessera_window as window;
+
+pub use app::{run, FrameContext, TesseraApp};
+
+pub mod prelude {
+    pub use crate::app::{run, FrameContext, TesseraApp};
+    pub use tessera_anim::{Easing, Spring, SpringConfig, Tween};
+    pub use tessera_core::{
+        Border, BoxConstraints, Color, CornerRadius, CursorIcon, Edges, FallbackTextMeasurer,
+        FontKind, Gradient, HitTestRegion, ImeEvent, Key, KeyState, Modifiers, MouseButton, Point,
+        PointerEvent, Rect, Shadow, Size, TextMeasurer, TextMetrics,
+    };
+    pub use tessera_render::{DrawList, Painter, Renderer, ShaderId, ShaderParams, TextureId};
+    pub use tessera_theme::Theme;
+    pub use tessera_ui::{
+        ActionEvent, Bindings, CustomWidget, HitRegionSnapshot, NodeId, TessRuntime, UiNode,
+        UiTree, UiValue, WidgetKind,
+    };
+    pub use tessera_window::{
+        ChromeMode, NativeBorder, SystemBackdrop, WindowConfig, WindowController, WindowCorners,
+    };
+}

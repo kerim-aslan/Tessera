@@ -1,0 +1,341 @@
+//! Application lifecycle and event loop runner integrating `tessera-window` and `tessera-render`.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use tessera_core::{
+    ImeEvent, Key, KeyState, Modifiers, MouseButton, Point, PointerEvent, Size, TextMeasurer,
+};
+use tessera_render::{DrawList, Painter, Renderer};
+use tessera_window::{ChromeMode, SystemBackdrop, WindowConfig, WindowController};
+use winit::application::ApplicationHandler;
+use winit::dpi::LogicalSize;
+use winit::event::{ElementState, Ime, MouseButton as WinitButton, MouseScrollDelta, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{Key as WinitKey, NamedKey};
+use winit::window::{Window, WindowId};
+
+/// Per-frame state passed into `TesseraApp::update` and `TesseraApp::render`.
+pub struct FrameContext<'a> {
+    pub window: &'a WindowController,
+    pub size: Size,
+    pub scale: f32,
+    pub dt: f32,
+    pub time: f32,
+    pub cursor: Point,
+    pub modifiers: Modifiers,
+    pub focused: bool,
+    pub maximized: bool,
+    pub should_close: bool,
+}
+
+/// Core trait implemented by Tessera applications.
+pub trait TesseraApp {
+    /// Called once after the window and GPU renderer are ready.
+    /// Register custom WGSL shaders and custom window hit-test callbacks here.
+    fn init(&mut self, _window: &WindowController, _renderer: &mut Renderer) {}
+
+    fn on_pointer(&mut self, _event: PointerEvent, _window: &WindowController) {}
+
+    fn on_key(&mut self, _key: Key, _state: KeyState, _window: &WindowController) {}
+
+    /// Called whenever Shift / Ctrl / Alt / Super modifier keys change.
+    fn on_modifiers(&mut self, _modifiers: Modifiers, _window: &WindowController) {}
+
+    /// Called for IME composition / commit events (accented & CJK input).
+    fn on_ime(&mut self, _event: ImeEvent, _window: &WindowController) {}
+
+    /// Advance animations and app state. Return `true` to request continuous frames.
+    fn update(&mut self, _ctx: &mut FrameContext<'_>) -> bool {
+        false
+    }
+
+    /// Optional update hook that also provides exact GPU font metrics (`TextMeasurer`)
+    /// for accurate layout measurement and text caret hit-testing.
+    fn update_with_measurer(
+        &mut self,
+        ctx: &mut FrameContext<'_>,
+        _measurer: &dyn TextMeasurer,
+    ) -> bool {
+        self.update(ctx)
+    }
+
+    /// Optional GPU resource hook run right before `render` (e.g. dynamic pixel-art texture uploads).
+    fn pre_render(&mut self, _ctx: &FrameContext<'_>, _renderer: &mut Renderer) {}
+
+    /// Record GPU draw commands for the current frame.
+    fn render(&mut self, ctx: &FrameContext<'_>, painter: &mut Painter<'_>);
+}
+
+struct Runner<A: TesseraApp> {
+    config: WindowConfig,
+    app: A,
+    controller: Option<WindowController>,
+    renderer: Option<Renderer>,
+    draw_list: DrawList,
+    start_time: Instant,
+    last_frame: Instant,
+    cursor: Point,
+    modifiers: Modifiers,
+    focused: bool,
+    continuous_redraw: bool,
+}
+
+impl<A: TesseraApp> ApplicationHandler for Runner<A> {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.controller.is_some() {
+            return;
+        }
+
+        let decorations = self.config.chrome != ChromeMode::RawFrameless;
+        let transparent = self.config.transparent
+            || self.config.chrome == ChromeMode::RawFrameless
+            || self.config.backdrop != SystemBackdrop::None;
+
+        let mut attrs = Window::default_attributes()
+            .with_title(&self.config.title)
+            .with_inner_size(LogicalSize::new(
+                self.config.size.width as f64,
+                self.config.size.height as f64,
+            ))
+            .with_decorations(decorations)
+            .with_transparent(transparent)
+            .with_resizable(self.config.resizable);
+
+        if let Some(min) = self.config.min_size {
+            attrs = attrs.with_min_inner_size(LogicalSize::new(
+                min.width as f64,
+                min.height as f64,
+            ));
+        }
+
+        let window = Arc::new(
+            event_loop
+                .create_window(attrs)
+                .expect("Failed to create Tessera window"),
+        );
+        window.set_ime_allowed(true);
+
+        let controller = WindowController::new(window.clone(), &self.config);
+        let mut renderer =
+            Renderer::new(window.clone(), transparent).expect("Failed to initialize wgpu renderer");
+
+        self.app.init(&controller, &mut renderer);
+
+        controller.request_redraw();
+        self.controller = Some(controller);
+        self.renderer = Some(renderer);
+        self.start_time = Instant::now();
+        self.last_frame = Instant::now();
+    }
+
+    fn window_event(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        _window_id: WindowId,
+        event: WindowEvent,
+    ) {
+        let Some(controller) = self.controller.as_ref() else {
+            return;
+        };
+
+        match event {
+            WindowEvent::CloseRequested => {
+                event_loop.exit();
+            }
+            WindowEvent::Resized(new_size) => {
+                if let Some(renderer) = self.renderer.as_mut() {
+                    renderer.resize(new_size.width, new_size.height);
+                }
+                controller.request_redraw();
+            }
+            WindowEvent::ScaleFactorChanged { .. } => {
+                let (w, h) = controller.physical_size();
+                if let Some(renderer) = self.renderer.as_mut() {
+                    renderer.resize(w, h);
+                }
+                controller.request_redraw();
+            }
+            WindowEvent::Focused(focused) => {
+                self.focused = focused;
+                controller.request_redraw();
+            }
+            WindowEvent::ModifiersChanged(new_mods) => {
+                let st = new_mods.state();
+                self.modifiers = Modifiers {
+                    shift: st.shift_key(),
+                    ctrl: st.control_key(),
+                    alt: st.alt_key(),
+                    super_key: st.super_key(),
+                };
+                self.app.on_modifiers(self.modifiers, controller);
+            }
+            WindowEvent::Ime(ime) => match ime {
+                Ime::Preedit(text, _) => {
+                    self.app.on_ime(ImeEvent::Preedit(text), controller);
+                    controller.request_redraw();
+                }
+                Ime::Commit(text) => {
+                    self.app.on_ime(ImeEvent::Commit(text), controller);
+                    controller.request_redraw();
+                }
+                _ => {}
+            },
+            WindowEvent::CursorMoved { position, .. } => {
+                let scale = controller.scale_factor().max(1.0);
+                self.cursor = Point::new(position.x as f32 / scale, position.y as f32 / scale);
+                self.app
+                    .on_pointer(PointerEvent::Moved(self.cursor), controller);
+                controller.request_redraw();
+            }
+            WindowEvent::CursorLeft { .. } => {
+                self.cursor = Point::new(-10000.0, -10000.0);
+                self.app.on_pointer(PointerEvent::Left, controller);
+                controller.request_redraw();
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                let btn = match button {
+                    WinitButton::Left => MouseButton::Left,
+                    WinitButton::Right => MouseButton::Right,
+                    WinitButton::Middle => MouseButton::Middle,
+                    WinitButton::Back => MouseButton::Other(4),
+                    WinitButton::Forward => MouseButton::Other(5),
+                    WinitButton::Other(id) => MouseButton::Other(id),
+                };
+                let ev = match state {
+                    ElementState::Pressed => PointerEvent::Pressed {
+                        button: btn,
+                        position: self.cursor,
+                    },
+                    ElementState::Released => PointerEvent::Released {
+                        button: btn,
+                        position: self.cursor,
+                    },
+                };
+                self.app.on_pointer(ev, controller);
+                controller.request_redraw();
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let (dx, dy) = match delta {
+                    MouseScrollDelta::LineDelta(x, y) => (x * 24.0, y * 24.0),
+                    MouseScrollDelta::PixelDelta(pos) => {
+                        let scale = controller.scale_factor().max(1.0);
+                        (pos.x as f32 / scale, pos.y as f32 / scale)
+                    }
+                };
+                self.app.on_pointer(
+                    PointerEvent::Wheel {
+                        delta_x: dx,
+                        delta_y: dy,
+                    },
+                    controller,
+                );
+                controller.request_redraw();
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                let state = match event.state {
+                    ElementState::Pressed => KeyState::Pressed,
+                    ElementState::Released => KeyState::Released,
+                };
+                let key = match event.logical_key {
+                    WinitKey::Named(NamedKey::Escape) => Key::Escape,
+                    WinitKey::Named(NamedKey::Enter) => Key::Enter,
+                    WinitKey::Named(NamedKey::Space) => Key::Space,
+                    WinitKey::Named(NamedKey::Tab) => Key::Tab,
+                    WinitKey::Named(NamedKey::Backspace) => Key::Backspace,
+                    WinitKey::Named(NamedKey::Delete) => Key::Delete,
+                    WinitKey::Named(NamedKey::Home) => Key::Home,
+                    WinitKey::Named(NamedKey::End) => Key::End,
+                    WinitKey::Named(NamedKey::ArrowUp) => Key::ArrowUp,
+                    WinitKey::Named(NamedKey::ArrowDown) => Key::ArrowDown,
+                    WinitKey::Named(NamedKey::ArrowLeft) => Key::ArrowLeft,
+                    WinitKey::Named(NamedKey::ArrowRight) => Key::ArrowRight,
+                    WinitKey::Character(s) => Key::Character(s.to_string()),
+                    _ => Key::Unknown,
+                };
+                self.app.on_key(key, state, controller);
+                controller.request_redraw();
+            }
+            WindowEvent::RedrawRequested => {
+                let now = Instant::now();
+                let dt = (now - self.last_frame).as_secs_f32().clamp(0.0, 0.1);
+                self.last_frame = now;
+                let time = (now - self.start_time).as_secs_f32();
+
+                let mut ctx = FrameContext {
+                    window: controller,
+                    size: controller.logical_size(),
+                    scale: controller.scale_factor().max(1.0),
+                    dt,
+                    time,
+                    cursor: self.cursor,
+                    modifiers: self.modifiers,
+                    focused: self.focused,
+                    maximized: controller.is_maximized(),
+                    should_close: false,
+                };
+
+                if let Some(renderer) = self.renderer.as_mut() {
+                    // Sync surface alpha mode if backdrop was toggled at runtime.
+                    renderer.set_transparent(controller.needs_transparent_surface());
+
+                    self.continuous_redraw =
+                        self.app.update_with_measurer(&mut ctx, &renderer.fonts);
+
+                    if ctx.should_close {
+                        event_loop.exit();
+                        return;
+                    }
+
+                    self.app.pre_render(&ctx, renderer);
+                    let phys = renderer.surface_size();
+                    {
+                        let mut painter = Painter::new(
+                            &mut self.draw_list,
+                            &mut renderer.fonts,
+                            phys,
+                            ctx.scale,
+                            ctx.cursor,
+                            ctx.time,
+                        );
+                        self.app.render(&ctx, &mut painter);
+                    }
+                    renderer.render(&self.draw_list, ctx.time, ctx.scale);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+        if self.continuous_redraw {
+            if let Some(controller) = self.controller.as_ref() {
+                controller.request_redraw();
+            }
+        }
+    }
+}
+
+/// Launches a Tessera application with the given window configuration.
+pub fn run<A: TesseraApp>(config: WindowConfig, app: A) {
+    let event_loop = EventLoop::new().expect("Failed to create winit event loop");
+    event_loop.set_control_flow(ControlFlow::Wait);
+
+    let mut runner = Runner {
+        config,
+        app,
+        controller: None,
+        renderer: None,
+        draw_list: DrawList::new(),
+        start_time: Instant::now(),
+        last_frame: Instant::now(),
+        cursor: Point::new(-10000.0, -10000.0),
+        modifiers: Modifiers::default(),
+        focused: true,
+        continuous_redraw: true,
+    };
+
+    event_loop
+        .run_app(&mut runner)
+        .expect("Tessera event loop exited with error");
+}

@@ -1,0 +1,46 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/tessera-core",
+    "crates/tessera-lang",
+    "crates/tessera-theme",
+    "crates/tessera-anim",
+    "crates/tessera-window",
+    "crates/tessera-render",
+    "crates/tessera-ui",
+    "crates/tessera",
+    "examples/demo",
+    "examples/showcase",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+bytemuck = { version = "1.22", features = ["derive"] }
+fontdue = "0.9"
+pollster = "0.4"
+raw-window-handle = "0.6"
+wgpu = "24"
+winit = "0.30"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+tessera-core = { path = "crates/tessera-core" }
+tessera-lang = { path = "crates/tessera-lang" }
+tessera-theme = { path = "crates/tessera-theme" }
+tessera-anim = { path = "crates/tessera-anim" }
+tessera-window = { path = "crates/tessera-window" }
+tessera-render = { path = "crates/tessera-render" }
+tessera-ui = { path = "crates/tessera-ui" }
+tessera = { path = "crates/tessera" }

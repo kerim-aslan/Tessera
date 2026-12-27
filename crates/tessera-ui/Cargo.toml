@@ -1,0 +1,12 @@
+[package]
+name = "tessera-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tessera-anim.workspace = true
+tessera-core.workspace = true
+tessera-lang.workspace = true
+tessera-render.workspace = true
+tessera-theme.workspace = true

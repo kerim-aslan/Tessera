@@ -1,0 +1,653 @@
+//! Tessera Kitchen-Sink Showcase & Animation Lab
+//!
+//! Fast (<100ms startup), 120 FPS pure-GPU showcase of EVERY Tessera widget,
+//! 4 pastel themes, custom WGSL shader, live `.tess` hot-reload, and 5-spring physics lab.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use tessera::prelude::*;
+
+const FALLBACK_TESS: &str = include_str!("../ui/showcase.tess");
+
+/// Silky layered aurora glass WGSL shader with luminous ribbons, subtle grid, and cursor spotlight.
+const PASTEL_SILK_WGSL: &str = r#"
+@fragment
+fn fs_main(in: ShaderInput) -> @location(0) vec4<f32> {
+    let mask = tessera_sdf_alpha(in);
+    if (mask <= 0.001) {
+        discard;
+    }
+    let uv = in.uv;
+    let t = u.time * 0.55;
+    let cursor_uv = (u.cursor - u.rect.xy) / max(u.rect.zw, vec2<f32>(1.0));
+    let aspect = vec2<f32>(u.rect.z / max(u.rect.w, 1.0), 1.0);
+    let d = length((uv - cursor_uv) * aspect);
+    let spot = exp(-d * 3.4) * 0.34;
+
+    let c1 = u.params1.rgb;
+    let c2 = u.params2.rgb;
+
+    // Deep tinted base + flowing silk ribbons
+    let ribbon1 = sin(uv.x * 4.2 + t * 0.9 + sin(uv.y * 3.1 - t * 0.6)) * 0.5 + 0.5;
+    let ribbon2 = cos(uv.y * 3.6 - t * 0.75 + sin(uv.x * 2.8 + t * 0.45)) * 0.5 + 0.5;
+    let crest = pow(sin((uv.x * 2.4 - uv.y * 1.8) * 2.5 + t) * 0.5 + 0.5, 3.0);
+
+    var col = mix(c1 * 0.22, c2 * 0.36, ribbon1 * 0.6 + ribbon2 * 0.4);
+    col += mix(c1, c2, ribbon2) * crest * 0.32;
+    col += mix(c1, c2, 0.5) * spot;
+
+    // Delicate geometric micro-grid shimmer
+    let grid_px = abs(fract((in.local_px / max(u.scale, 1.0)) / 24.0) - 0.5);
+    let grid_line = smoothstep(0.475, 0.5, max(grid_px.x, grid_px.y));
+    col += mix(c1, c2, uv.x) * grid_line * 0.06;
+
+    // Soft glass top sheen + luminous inner rim
+    let sheen = pow(max(1.0 - uv.y * 2.1, 0.0), 2.4) * 0.16;
+    col += vec3<f32>(sheen);
+    let dist = tessera_sdf_dist(in);
+    let rim = smoothstep(-2.2 * u.scale, 0.0, dist) * 0.28;
+    col += mix(c1, c2, uv.x) * rim;
+
+    return vec4<f32>(col, mask);
+}
+"#;
+
+struct ToastItem {
+    id: u64,
+    text: String,
+    kind: String,
+    created_at: f32,
+    expires_at: f32,
+}
+
+struct ShowcaseApp {
+    ui: TessRuntime,
+    bindings: Bindings,
+    shaders: HashMap<String, ShaderId>,
+
+    page: usize,
+    theme_id: usize,
+    tab_underline: bool,
+    win_corner_mode: usize,
+    win_border_w: f32,
+    modal_open: bool,
+
+    // Controls state
+    slider_a: f32,
+    slider_b: f32,
+    progress_val: f32,
+    opt_vsync: bool,
+    opt_motion: bool,
+    opt_morph: bool,
+    opt_glow: bool,
+    chk_a: bool,
+    chk_b: bool,
+    chk_c: bool,
+    plan: usize,
+
+    // Accordion state
+    acc_open: [bool; 2],
+
+    // Form state
+    form_name: String,
+    form_desc: String,
+    form_search: String,
+
+    // Animation Lab: 5 live physics springs racing side-by-side!
+    race_target: f32,
+    race_springs: [Spring; 5],
+
+    // Toasts
+    next_toast_id: u64,
+    toasts: Vec<ToastItem>,
+
+    // Runtime stats
+    elapsed: f32,
+    fps_smooth: f32,
+    close_requested: bool,
+}
+
+impl ShowcaseApp {
+    fn new() -> Self {
+        let tess_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui").join("showcase.tess");
+        let ui = if tess_path.exists() {
+            TessRuntime::from_file(&tess_path)
+                .unwrap_or_else(|_| TessRuntime::from_source(FALLBACK_TESS).expect("fallback tess"))
+        } else {
+            TessRuntime::from_source(FALLBACK_TESS).expect("fallback tess")
+        };
+
+        let mut app = Self {
+            ui,
+            bindings: Bindings::new(),
+            shaders: HashMap::new(),
+            page: 0,
+            theme_id: 0,
+            tab_underline: false,
+            win_corner_mode: 0,
+            win_border_w: 1.0,
+            modal_open: false,
+            slider_a: 64.0,
+            slider_b: 0.85,
+            progress_val: 68.0,
+            opt_vsync: true,
+            opt_motion: true,
+            opt_morph: false,
+            opt_glow: true,
+            chk_a: true,
+            chk_b: true,
+            chk_c: false,
+            plan: 1,
+            acc_open: [true, false],
+            form_name: "Tessera Studio".to_string(),
+            form_desc: "Kendi Rust UI kütüphanem — .tess v0.1".to_string(),
+            form_search: String::new(),
+            race_target: 0.0,
+            race_springs: [
+                Spring::new(0.0, SpringConfig::new(440.0, 30.0, 1.0)), // Snappy
+                Spring::new(0.0, SpringConfig::new(190.0, 24.0, 1.0)), // Smooth
+                Spring::new(0.0, SpringConfig::new(280.0, 14.0, 1.0)), // Bouncy
+                Spring::new(0.0, SpringConfig::new(360.0, 10.0, 1.0)), // Elastic
+                Spring::new(0.0, SpringConfig::new(180.0, 26.0, 2.2)), // Heavy
+            ],
+            next_toast_id: 1,
+            toasts: Vec::new(),
+            elapsed: 0.0,
+            fps_smooth: 120.0,
+            close_requested: false,
+        };
+        app.seed_scroll_items();
+        app.sync_bindings();
+        app
+    }
+
+    fn seed_scroll_items(&mut self) {
+        let items: Vec<HashMap<String, UiValue>> = (1..=20)
+            .map(|i| {
+                let mut m = HashMap::new();
+                let kind = match i % 4 {
+                    0 => "Shader",
+                    1 => "Widget",
+                    2 => "Motion",
+                    _ => "Layout",
+                };
+                m.insert("title".into(), UiValue::String(format!("Tessera Modülü #{i:02}")));
+                m.insert("tag".into(), UiValue::String(kind.into()));
+                m
+            })
+            .collect();
+        self.bindings.set_list("app.scroll_items", items);
+    }
+
+    fn push_toast(&mut self, kind: &str, text: impl Into<String>) {
+        let id = self.next_toast_id;
+        self.next_toast_id = self.next_toast_id.wrapping_add(1);
+        self.toasts.push(ToastItem {
+            id,
+            text: text.into(),
+            kind: kind.to_string(),
+            created_at: self.elapsed,
+            expires_at: self.elapsed + 3.6,
+        });
+        if self.toasts.len() > 3 {
+            self.toasts.remove(0);
+        }
+    }
+
+    fn sync_bindings(&mut self) {
+        let b = &mut self.bindings;
+        b.set_num("app.page", self.page as f64);
+        b.set_num("app.theme_id", self.theme_id as f64);
+        b.set_str("app.tab_motion", if self.tab_underline { "underline" } else { "pill" });
+        b.set_str(
+            "app.tab_motion_btn",
+            if self.tab_underline { "Sekme: Çizgi" } else { "Sekme: Pill" },
+        );
+        b.set_num("app.win_corner_mode", self.win_corner_mode as f64);
+        b.set_num("app.win_border_w", self.win_border_w as f64);
+        let win_r = match self.win_corner_mode {
+            0 => 10.0,
+            1 => 5.0,
+            _ => 0.0,
+        };
+        b.set_num("app.win_radius", win_r);
+        b.set_bool("app.modal_open", self.modal_open);
+
+        b.set_num("app.slider_a", self.slider_a as f64);
+        b.set_str("app.slider_a_lbl", format!("{}%", self.slider_a.round() as i32));
+        b.set_num("app.slider_b", self.slider_b as f64);
+        b.set_num("app.progress_val", self.progress_val as f64);
+        b.set_bool("app.opt_vsync", self.opt_vsync);
+        b.set_bool("app.opt_motion", self.opt_motion);
+        b.set_bool("app.opt_morph", self.opt_morph);
+        b.set_bool("app.opt_glow", self.opt_glow);
+        b.set_bool("app.chk_a", self.chk_a);
+        b.set_bool("app.chk_b", self.chk_b);
+        b.set_bool("app.chk_c", self.chk_c);
+        b.set_num("app.plan", self.plan as f64);
+
+        b.set_num("app.acc0_h", if self.acc_open[0] { 76.0 } else { 0.0 });
+        b.set_num("app.acc1_h", if self.acc_open[1] { 60.0 } else { 0.0 });
+        b.set_str("app.acc0_icon", if self.acc_open[0] { "chevron_up" } else { "chevron_down" });
+        b.set_str("app.acc1_icon", if self.acc_open[1] { "chevron_up" } else { "chevron_down" });
+
+        b.set_str("app.form_name", self.form_name.clone());
+        b.set_str("app.form_desc", self.form_desc.clone());
+        b.set_str("app.form_search", self.form_search.clone());
+        b.set_str(
+            "app.preview_title",
+            if self.form_name.is_empty() {
+                "(Başlıksız Proje)".to_string()
+            } else {
+                self.form_name.clone()
+            },
+        );
+        b.set_str(
+            "app.preview_desc",
+            if self.form_desc.is_empty() {
+                "Açıklama girmek için soldaki kutuya tıkla ve yaz.".to_string()
+            } else {
+                self.form_desc.clone()
+            },
+        );
+        b.set_str(
+            "app.preview_search",
+            if self.form_search.is_empty() {
+                "Filtre: Tümü".to_string()
+            } else {
+                format!("Ara: {}", self.form_search)
+            },
+        );
+
+        let theme_name = match self.theme_id {
+            0 => "Pastel Lavender",
+            1 => "Rosé Dawn",
+            2 => "Pastel Mint",
+            3 => "Amber Seed",
+            _ => "Pastel Light",
+        };
+        b.set_str("app.theme_label", theme_name);
+        b.set_str("app.fps_label", format!("{:.0} FPS · GPU", self.fps_smooth));
+
+        let primary = b.get("theme.primary").and_then(UiValue::as_color).unwrap_or(Color::hex(0xB4BEFE));
+        let ok = b.get("theme.ok").and_then(UiValue::as_color).unwrap_or(Color::hex(0xA6E3A1));
+        let peach = b.get("theme.accent_peach").and_then(UiValue::as_color).unwrap_or(Color::hex(0xFAB387));
+        let danger = b.get("theme.danger").and_then(UiValue::as_color).unwrap_or(Color::hex(0xF38BA8));
+
+        let toast_list: Vec<HashMap<String, UiValue>> = self
+            .toasts
+            .iter()
+            .map(|t| {
+                let mut m = HashMap::new();
+                let col = match t.kind.as_str() {
+                    "ok" => ok,
+                    "warn" => peach,
+                    "danger" => danger,
+                    _ => primary,
+                };
+                let dur = (t.expires_at - t.created_at).max(0.1);
+                let rem = ((t.expires_at - self.elapsed) / dur).clamp(0.0, 1.0);
+                m.insert("id".into(), UiValue::Number(t.id as f64));
+                m.insert("text".into(), UiValue::String(t.text.clone()));
+                m.insert("color".into(), UiValue::Color(col));
+                m.insert("tint".into(), UiValue::Color(col.with_alpha(0.20)));
+                m.insert("progress".into(), UiValue::Number(rem as f64));
+                m
+            })
+            .collect();
+        b.set_list("app.toasts", toast_list);
+    }
+
+    fn handle_action(&mut self, act: ActionEvent, window: &WindowController) {
+        match act.name.as_str() {
+            "app.win_minimize" => window.minimize(),
+            "app.win_maximize" => window.toggle_maximize(),
+            "app.win_close" => self.close_requested = true,
+            "app.set_page" => {
+                if let Some(p) = act.arg_usize(0) {
+                    self.page = p.min(3);
+                }
+            }
+            "app.set_theme" => {
+                if let Some(id) = act.arg_usize(0) {
+                    self.theme_id = id.min(4);
+                    match self.theme_id {
+                        0 => {
+                            self.bindings.apply_pastel_lavender();
+                            window.set_dark_mode(true);
+                        }
+                        1 => {
+                            self.bindings.apply_pastel_rose();
+                            window.set_dark_mode(true);
+                        }
+                        2 => {
+                            self.bindings.apply_pastel_mint();
+                            window.set_dark_mode(true);
+                        }
+                        3 => {
+                            self.bindings.apply_seed_pastel(Color::hex(0xFAB387), true);
+                            window.set_dark_mode(true);
+                        }
+                        _ => {
+                            self.bindings.apply_pastel_light();
+                            window.set_dark_mode(false);
+                        }
+                    }
+                }
+            }
+            "app.set_slider_a" => {
+                if let Some(v) = act.arg_f32(0) {
+                    self.slider_a = v;
+                    self.progress_val = v;
+                }
+            }
+            "app.set_slider_b" => {
+                if let Some(v) = act.arg_f32(0) {
+                    self.slider_b = v;
+                }
+            }
+            "app.bump_progress" => {
+                if let Some(d) = act.arg_f32(0) {
+                    self.progress_val = (self.progress_val + d).clamp(0.0, 100.0);
+                    self.slider_a = self.progress_val;
+                }
+            }
+            "app.reset_progress" => {
+                self.progress_val = 0.0;
+                self.slider_a = 0.0;
+            }
+            "app.set_opt_vsync" => {
+                if let Some(v) = act.arg_bool(0) {
+                    self.opt_vsync = v;
+                }
+            }
+            "app.set_opt_motion" => {
+                if let Some(v) = act.arg_bool(0) {
+                    self.opt_motion = v;
+                }
+            }
+            "app.set_opt_morph" => {
+                if let Some(v) = act.arg_bool(0) {
+                    self.opt_morph = v;
+                }
+            }
+            "app.set_opt_glow" => {
+                if let Some(v) = act.arg_bool(0) {
+                    self.opt_glow = v;
+                }
+            }
+            "app.toggle_tab_motion" => {
+                self.tab_underline = !self.tab_underline;
+                self.push_toast(
+                    "info",
+                    if self.tab_underline {
+                        "Üst sekmeler: Kayan alt çizgi (Underline)"
+                    } else {
+                        "Üst sekmeler: Kayan kapsül (Pill)"
+                    },
+                );
+            }
+            "app.set_chk_a" => {
+                if let Some(v) = act.arg_bool(0) {
+                    self.chk_a = v;
+                }
+            }
+            "app.set_chk_b" => {
+                if let Some(v) = act.arg_bool(0) {
+                    self.chk_b = v;
+                }
+            }
+            "app.set_chk_c" => {
+                if let Some(v) = act.arg_bool(0) {
+                    self.chk_c = v;
+                }
+            }
+            "app.set_plan" => {
+                if let Some(p) = act.arg_usize(0) {
+                    self.plan = p;
+                }
+            }
+            "app.trigger_race" => {
+                self.race_target = if self.race_target < 0.5 { 1.0 } else { 0.0 };
+                for s in &mut self.race_springs {
+                    s.set_target(self.race_target);
+                }
+            }
+            "app.toggle_acc" => {
+                if let Some(i) = act.arg_usize(0) {
+                    if i < 2 {
+                        self.acc_open[i] = !self.acc_open[i];
+                    }
+                }
+            }
+            "app.set_form_name" => {
+                if let Some(s) = act.arg_str(0) {
+                    self.form_name = s.to_string();
+                }
+            }
+            "app.set_form_desc" => {
+                if let Some(s) = act.arg_str(0) {
+                    self.form_desc = s.to_string();
+                }
+            }
+            "app.set_form_search" => {
+                if let Some(s) = act.arg_str(0) {
+                    self.form_search = s.to_string();
+                }
+            }
+            "app.submit_form" => {
+                let msg = format!("Kaydedildi: {}", self.form_name);
+                self.push_toast("ok", msg);
+            }
+            "app.clear_form" => {
+                self.form_name.clear();
+                self.form_desc.clear();
+                self.form_search.clear();
+                self.push_toast("warn", "Form alanları temizlendi.");
+            }
+            "app.set_corners" => {
+                if let Some(c) = act.arg_usize(0) {
+                    self.win_corner_mode = c.min(2);
+                    let wc = match self.win_corner_mode {
+                        0 => WindowCorners::Round,
+                        1 => WindowCorners::RoundSmall,
+                        _ => WindowCorners::Square,
+                    };
+                    window.set_corners(wc);
+                }
+            }
+            "app.set_border_w" => {
+                if let Some(w) = act.arg_f32(0) {
+                    self.win_border_w = w;
+                }
+            }
+            "app.open_modal" => self.modal_open = true,
+            "app.close_modal" => self.modal_open = false,
+            "app.confirm_modal" => {
+                self.modal_open = false;
+                self.push_toast("ok", "Modal işlemi onaylandı!");
+            }
+            "app.toast" => {
+                let kind = act.arg_str(0).unwrap_or("info").to_string();
+                let msg = act.arg_str(1).unwrap_or("Bildirim").to_string();
+                self.push_toast(&kind, msg);
+            }
+            _ => {}
+        }
+    }
+}
+
+impl TesseraApp for ShowcaseApp {
+    fn init(&mut self, window: &WindowController, renderer: &mut Renderer) {
+        let silk = renderer.register_fragment_shader("pastel_silk", PASTEL_SILK_WGSL);
+        self.shaders.insert("pastel_silk".into(), silk);
+
+        let snap = self.ui.hit_snapshot();
+        window.set_hit_test(move |pos, size, is_maximized| {
+            snap.read()
+                .map(|s| s.classify(pos, size, is_maximized))
+                .unwrap_or(HitTestRegion::Client)
+        });
+    }
+
+    fn on_pointer(&mut self, event: PointerEvent, window: &WindowController) {
+        let (_, actions) = self.ui.on_pointer(event, &self.bindings);
+        for act in actions {
+            self.handle_action(act, window);
+        }
+        window.set_cursor(self.ui.cursor_icon());
+    }
+
+    fn on_modifiers(&mut self, modifiers: Modifiers, _window: &WindowController) {
+        self.ui.on_modifiers(modifiers);
+    }
+
+    fn on_ime(&mut self, event: ImeEvent, window: &WindowController) {
+        let (_, actions) = self.ui.on_ime(event, &self.bindings);
+        for act in actions {
+            self.handle_action(act, window);
+        }
+    }
+
+    fn on_key(&mut self, key: Key, state: KeyState, window: &WindowController) {
+        let (consumed, actions) = self.ui.on_key(key.clone(), state, &self.bindings);
+        for act in actions {
+            self.handle_action(act, window);
+        }
+        if consumed || state != KeyState::Pressed {
+            return;
+        }
+        match key {
+            Key::Space if self.page == 1 => {
+                self.race_target = if self.race_target < 0.5 { 1.0 } else { 0.0 };
+                for s in &mut self.race_springs {
+                    s.set_target(self.race_target);
+                }
+            }
+            Key::Escape if self.modal_open => self.modal_open = false,
+            _ => {}
+        }
+    }
+
+    fn update_with_measurer(
+        &mut self,
+        ctx: &mut FrameContext<'_>,
+        measurer: &dyn TextMeasurer,
+    ) -> bool {
+        self.elapsed = ctx.time;
+        if ctx.dt > 0.0005 {
+            let inst_fps = (1.0 / ctx.dt).clamp(15.0, 240.0);
+            self.fps_smooth = self.fps_smooth * 0.92 + inst_fps * 0.08;
+        }
+        if self.close_requested {
+            ctx.should_close = true;
+            return false;
+        }
+
+        let mut anim = false;
+
+        // Auto-expire toasts
+        let before = self.toasts.len();
+        self.toasts.retain(|t| t.expires_at > self.elapsed);
+        if self.toasts.len() != before || !self.toasts.is_empty() {
+            anim = true;
+        }
+
+        // Step animation lab springs
+        for s in &mut self.race_springs {
+            anim |= s.step(ctx.dt);
+        }
+
+        // Keep shader running smoothly on Animation Lab page
+        if self.page == 1 {
+            anim = true;
+        }
+
+        self.sync_bindings();
+        anim |= self
+            .ui
+            .update_with_measurer(ctx.dt, ctx.size, &self.bindings, measurer);
+        ctx.window.set_cursor(self.ui.cursor_icon());
+        anim
+    }
+
+    fn render(&mut self, _ctx: &FrameContext<'_>, painter: &mut Painter<'_>) {
+        let primary = self.bindings.get("theme.primary").and_then(UiValue::as_color).unwrap_or(Color::hex(0xB4BEFE));
+        let accent = self.bindings.get("theme.accent").and_then(UiValue::as_color).unwrap_or(Color::hex(0xF5C2E7));
+        let mint = self.bindings.get("theme.accent_mint").and_then(UiValue::as_color).unwrap_or(Color::hex(0xA6E3A1));
+        let peach = self.bindings.get("theme.accent_peach").and_then(UiValue::as_color).unwrap_or(Color::hex(0xFAB387));
+        let sky = self.bindings.get("theme.accent_sky").and_then(UiValue::as_color).unwrap_or(Color::hex(0x89DCEB));
+        let text_soft = self.bindings.get("theme.text_soft").and_then(UiValue::as_color).unwrap_or(Color::hex(0xA6ADC8));
+        let border = self.bindings.get("theme.border").and_then(UiValue::as_color).unwrap_or(Color::hexa(0xCAD3F51A));
+
+        let labels = [
+            ("Snappy  (k=440, d=30)", primary),
+            ("Smooth  (k=190, d=24)", sky),
+            ("Bouncy  (k=280, d=14)", mint),
+            ("Elastic (k=360, d=10)", accent),
+            ("Heavy   (k=180, m=2.2)", peach),
+        ];
+
+        self.ui.render(painter, &self.shaders, |slot, vp, p| {
+            if slot != "spring_lab" {
+                return;
+            }
+            let pad_x = 18.0;
+            let label_w = 185.0;
+            let track_x = vp.x + pad_x + label_w;
+            let track_w = (vp.width - pad_x * 2.0 - label_w - 54.0).max(80.0);
+            let row_h = (vp.height - 24.0) / 5.0;
+
+            // Start & target finish reference lines
+            p.line(
+                Point::new(track_x + 14.0, vp.y + 10.0),
+                Point::new(track_x + 14.0, vp.bottom() - 10.0),
+                1.0,
+                border,
+            );
+            p.line(
+                Point::new(track_x + track_w + 14.0, vp.y + 10.0),
+                Point::new(track_x + track_w + 14.0, vp.bottom() - 10.0),
+                1.0,
+                primary.with_alpha(0.35),
+            );
+
+            for (i, &(lbl, col)) in labels.iter().enumerate() {
+                let sp = self.race_springs[i];
+                let y = vp.y + 12.0 + i as f32 * row_h;
+                let cy = y + row_h * 0.5;
+
+                p.text_left_center(lbl, Rect::new(vp.x + pad_x, y, label_w, row_h), 11.5, text_soft, FontKind::Mono);
+
+                // Subtle rail
+                p.fill_rounded(Rect::new(track_x, cy - 2.0, track_w + 28.0, 4.0), 2.0, border);
+
+                // Velocity-stretched glowing capsule (squish & stretch physics!)
+                let stretch = (sp.velocity.abs() * 6.0).clamp(0.0, 26.0);
+                let pill_w = 28.0 + stretch;
+                let pill_x = track_x + sp.value * track_w - stretch * 0.5;
+                let pill = Rect::new(pill_x, cy - 11.0, pill_w, 22.0);
+
+                p.shadow(pill, 11.0, Shadow::elevation(12.0, 2.0, col.with_alpha(0.35)));
+                p.quad(pill)
+                    .fill(col)
+                    .border(1.0, Color::WHITE.with_alpha(0.35))
+                    .radius(11.0)
+                    .draw();
+            }
+        });
+    }
+}
+
+fn main() {
+    let config = WindowConfig::new("Tessera — Component & Animation Studio")
+        .with_size(1180.0, 760.0)
+        .with_min_size(860.0, 560.0)
+        .with_chrome(ChromeMode::CustomBorderless)
+        .with_corners(WindowCorners::Round)
+        .with_native_border(NativeBorder::Hidden)
+        .with_dark_mode(true);
+
+    tessera::run(config, ShowcaseApp::new());
+}

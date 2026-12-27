@@ -1,0 +1,1015 @@
+//! `wgpu` surface, pipeline manager, quad/line/texture/text batching, and custom WGSL shader execution.
+
+use std::sync::Arc;
+use wgpu::util::DeviceExt;
+use winit::window::Window;
+
+use crate::painter::{DrawCommand, DrawList, TextureId, FONT_ATLAS_TEXTURE_ID};
+use crate::shader::{
+    CustomShaderUniforms, LineInstance, QuadGlobals, QuadInstance, ShaderId, TexturedInstance,
+    CUSTOM_SHADER_PRELUDE, SDF_LINE_WGSL, SDF_QUAD_WGSL, TEXTURED_QUAD_WGSL,
+};
+use crate::text::{FontAtlas, ATLAS_SIZE};
+
+#[derive(Debug)]
+pub enum RenderError {
+    SurfaceCreation(String),
+    NoAdapter,
+    DeviceRequest(String),
+    ShaderCompile(String),
+}
+
+impl std::fmt::Display for RenderError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SurfaceCreation(e) => write!(f, "Failed to create wgpu surface: {e}"),
+            Self::NoAdapter => write!(f, "No compatible GPU adapter found"),
+            Self::DeviceRequest(e) => write!(f, "Failed to request GPU device: {e}"),
+            Self::ShaderCompile(e) => write!(f, "Shader error: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for RenderError {}
+
+const INITIAL_QUAD_CAPACITY: usize = 2048;
+const INITIAL_LINE_CAPACITY: usize = 1024;
+const INITIAL_TEX_CAPACITY: usize = 4096;
+const INITIAL_CUSTOM_DRAWS: usize = 64;
+
+struct GpuTexture {
+    texture: wgpu::Texture,
+    bind_group: wgpu::BindGroup,
+    width: u32,
+    height: u32,
+    nearest: bool,
+    format: wgpu::TextureFormat,
+}
+
+enum Batch {
+    Quads {
+        start: u32,
+        count: u32,
+    },
+    Lines {
+        start: u32,
+        count: u32,
+    },
+    Textured {
+        texture_id: TextureId,
+        start: u32,
+        count: u32,
+    },
+    Custom {
+        shader_id: ShaderId,
+        uniform_idx: u32,
+        clip_rect: [f32; 4],
+    },
+}
+
+pub struct Renderer {
+    surface: wgpu::Surface<'static>,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    config: wgpu::SurfaceConfiguration,
+    format: wgpu::TextureFormat,
+    supported_alpha_modes: Vec<wgpu::CompositeAlphaMode>,
+
+    // Shared globals uniform
+    quad_globals_buf: wgpu::Buffer,
+    quad_globals_bg: wgpu::BindGroup,
+
+    // Built-in SDF quad pipeline
+    quad_pipeline: wgpu::RenderPipeline,
+    quad_instance_buf: wgpu::Buffer,
+    quad_instance_capacity: usize,
+
+    // Built-in SDF line pipeline
+    line_pipeline: wgpu::RenderPipeline,
+    line_instance_buf: wgpu::Buffer,
+    line_instance_capacity: usize,
+
+    // Built-in textured quad pipeline (RGBA textures + R8 glyph atlas)
+    tex_pipeline: wgpu::RenderPipeline,
+    tex_bgl: wgpu::BindGroupLayout,
+    sampler_nearest: wgpu::Sampler,
+    sampler_linear: wgpu::Sampler,
+    tex_instance_buf: wgpu::Buffer,
+    tex_instance_capacity: usize,
+    textures: Vec<Option<GpuTexture>>,
+    free_textures: Vec<usize>,
+
+    // Built-in font atlas (also implements `TextMeasurer`)
+    pub fonts: FontAtlas,
+
+    // Custom WGSL shader infrastructure
+    custom_bgl: wgpu::BindGroupLayout,
+    custom_uniform_buf: wgpu::Buffer,
+    custom_uniform_bg: wgpu::BindGroup,
+    custom_uniform_capacity: usize,
+    custom_pipelines: Vec<wgpu::RenderPipeline>,
+
+    // Reusable per-frame staging vectors (zero heap allocations in steady state)
+    frame_quads: Vec<QuadInstance>,
+    frame_lines: Vec<LineInstance>,
+    frame_tex_insts: Vec<TexturedInstance>,
+    frame_custom_uniforms: Vec<CustomShaderUniforms>,
+    frame_batches: Vec<Batch>,
+}
+
+impl Renderer {
+    pub fn new(window: Arc<Window>, transparent: bool) -> Result<Self, RenderError> {
+        let size = window.inner_size();
+        let width = size.width.max(1);
+        let height = size.height.max(1);
+
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::DX12 | wgpu::Backends::VULKAN | wgpu::Backends::PRIMARY,
+            ..Default::default()
+        });
+
+        let surface = instance
+            .create_surface(window)
+            .map_err(|e| RenderError::SurfaceCreation(e.to_string()))?;
+
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: Some(&surface),
+            force_fallback_adapter: false,
+        }))
+        .ok_or(RenderError::NoAdapter)?;
+
+        let (device, queue) = pollster::block_on(adapter.request_device(
+            &wgpu::DeviceDescriptor {
+                label: Some("tessera-device"),
+                required_features: wgpu::Features::empty(),
+                required_limits: adapter.limits(),
+                memory_hints: wgpu::MemoryHints::Performance,
+            },
+            None,
+        ))
+        .map_err(|e| RenderError::DeviceRequest(e.to_string()))?;
+
+        let caps = surface.get_capabilities(&adapter);
+        let format = caps
+            .formats
+            .iter()
+            .copied()
+            .find(|f| f.is_srgb())
+            .unwrap_or(caps.formats[0]);
+
+        let alpha_mode = pick_alpha_mode(&caps.alpha_modes, transparent);
+
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format,
+            width,
+            height,
+            present_mode: wgpu::PresentMode::AutoVsync,
+            alpha_mode,
+            view_formats: vec![],
+            desired_maximum_frame_latency: 2,
+        };
+        surface.configure(&device, &config);
+
+        // Shared globals
+        let quad_globals = QuadGlobals {
+            viewport_size: [width as f32, height as f32],
+            time: 0.0,
+            scale_factor: 1.0,
+        };
+        let quad_globals_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("tessera-quad-globals"),
+            contents: bytemuck::bytes_of(&quad_globals),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+
+        let quad_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("tessera-quad-bgl"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+
+        let quad_globals_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("tessera-quad-globals-bg"),
+            layout: &quad_bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: quad_globals_buf.as_entire_binding(),
+            }],
+        });
+
+        // Built-in SDF Quad Pipeline
+        let quad_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("tessera-sdf-quad-shader"),
+            source: wgpu::ShaderSource::Wgsl(SDF_QUAD_WGSL.into()),
+        });
+        let quad_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("tessera-quad-pipeline-layout"),
+            bind_group_layouts: &[&quad_bgl],
+            push_constant_ranges: &[],
+        });
+        let quad_instance_layout = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<QuadInstance>() as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &[
+                wgpu::VertexAttribute { offset: 0, shader_location: 0, format: wgpu::VertexFormat::Float32x4 },
+                wgpu::VertexAttribute { offset: 16, shader_location: 1, format: wgpu::VertexFormat::Float32x4 },
+                wgpu::VertexAttribute { offset: 32, shader_location: 2, format: wgpu::VertexFormat::Float32x4 },
+                wgpu::VertexAttribute { offset: 48, shader_location: 3, format: wgpu::VertexFormat::Float32x4 },
+                wgpu::VertexAttribute { offset: 64, shader_location: 4, format: wgpu::VertexFormat::Float32x4 },
+                wgpu::VertexAttribute { offset: 80, shader_location: 5, format: wgpu::VertexFormat::Float32x4 },
+                wgpu::VertexAttribute { offset: 96, shader_location: 6, format: wgpu::VertexFormat::Float32x4 },
+                wgpu::VertexAttribute { offset: 112, shader_location: 7, format: wgpu::VertexFormat::Float32x4 },
+            ],
+        };
+        let quad_pipeline = create_alpha_pipeline(
+            &device,
+            "tessera-sdf-quad-pipeline",
+            &quad_layout,
+            &quad_shader,
+            &[quad_instance_layout],
+            format,
+        );
+        let quad_instance_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("tessera-quad-instances"),
+            size: (INITIAL_QUAD_CAPACITY * std::mem::size_of::<QuadInstance>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        // Built-in SDF Line Pipeline
+        let line_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("tessera-sdf-line-shader"),
+            source: wgpu::ShaderSource::Wgsl(SDF_LINE_WGSL.into()),
+        });
+        let line_instance_layout = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<LineInstance>() as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &[
+                wgpu::VertexAttribute { offset: 0, shader_location: 0, format: wgpu::VertexFormat::Float32x2 },
+                wgpu::VertexAttribute { offset: 8, shader_location: 1, format: wgpu::VertexFormat::Float32x2 },
+                wgpu::VertexAttribute { offset: 16, shader_location: 2, format: wgpu::VertexFormat::Float32x4 },
+                wgpu::VertexAttribute { offset: 32, shader_location: 3, format: wgpu::VertexFormat::Float32x4 },
+                wgpu::VertexAttribute { offset: 48, shader_location: 4, format: wgpu::VertexFormat::Float32 },
+            ],
+        };
+        let line_pipeline = create_alpha_pipeline(
+            &device,
+            "tessera-sdf-line-pipeline",
+            &quad_layout,
+            &line_shader,
+            &[line_instance_layout],
+            format,
+        );
+        let line_instance_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("tessera-line-instances"),
+            size: (INITIAL_LINE_CAPACITY * std::mem::size_of::<LineInstance>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        // Built-in Textured Quad Pipeline
+        let tex_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("tessera-tex-bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let tex_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("tessera-textured-quad-shader"),
+            source: wgpu::ShaderSource::Wgsl(TEXTURED_QUAD_WGSL.into()),
+        });
+        let tex_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("tessera-tex-pipeline-layout"),
+            bind_group_layouts: &[&quad_bgl, &tex_bgl],
+            push_constant_ranges: &[],
+        });
+        let tex_instance_layout = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<TexturedInstance>() as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &[
+                wgpu::VertexAttribute { offset: 0, shader_location: 0, format: wgpu::VertexFormat::Float32x4 },
+                wgpu::VertexAttribute { offset: 16, shader_location: 1, format: wgpu::VertexFormat::Float32x4 },
+                wgpu::VertexAttribute { offset: 32, shader_location: 2, format: wgpu::VertexFormat::Float32x4 },
+                wgpu::VertexAttribute { offset: 48, shader_location: 3, format: wgpu::VertexFormat::Float32x4 },
+                wgpu::VertexAttribute { offset: 64, shader_location: 4, format: wgpu::VertexFormat::Float32x4 },
+            ],
+        };
+        let tex_pipeline = create_alpha_pipeline(
+            &device,
+            "tessera-textured-quad-pipeline",
+            &tex_layout,
+            &tex_shader,
+            &[tex_instance_layout],
+            format,
+        );
+        let sampler_nearest = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("tessera-sampler-nearest"),
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            mipmap_filter: wgpu::FilterMode::Nearest,
+            ..Default::default()
+        });
+        let sampler_linear = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("tessera-sampler-linear"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Nearest,
+            ..Default::default()
+        });
+        let tex_instance_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("tessera-tex-instances"),
+            size: (INITIAL_TEX_CAPACITY * std::mem::size_of::<TexturedInstance>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        // Slot 0: Single-channel R8Unorm Font Atlas texture
+        let font_tex = create_gpu_texture(
+            &device,
+            &tex_bgl,
+            &sampler_linear,
+            ATLAS_SIZE,
+            ATLAS_SIZE,
+            false,
+            wgpu::TextureFormat::R8Unorm,
+        );
+        let textures = vec![Some(font_tex)];
+
+        // Custom WGSL Shader Infrastructure
+        let custom_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("tessera-custom-shader-bgl"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: true,
+                    min_binding_size: wgpu::BufferSize::new(
+                        std::mem::size_of::<CustomShaderUniforms>() as u64,
+                    ),
+                },
+                count: None,
+            }],
+        });
+        let (custom_uniform_buf, custom_uniform_bg) =
+            create_custom_uniform_buffer(&device, &custom_bgl, INITIAL_CUSTOM_DRAWS);
+
+        Ok(Self {
+            surface,
+            device,
+            queue,
+            config,
+            format,
+            supported_alpha_modes: caps.alpha_modes,
+            quad_globals_buf,
+            quad_globals_bg,
+            quad_pipeline,
+            quad_instance_buf,
+            quad_instance_capacity: INITIAL_QUAD_CAPACITY,
+            line_pipeline,
+            line_instance_buf,
+            line_instance_capacity: INITIAL_LINE_CAPACITY,
+            tex_pipeline,
+            tex_bgl,
+            sampler_nearest,
+            sampler_linear,
+            tex_instance_buf,
+            tex_instance_capacity: INITIAL_TEX_CAPACITY,
+            textures,
+            free_textures: Vec::new(),
+            fonts: FontAtlas::new(),
+            custom_bgl,
+            custom_uniform_buf,
+            custom_uniform_bg,
+            custom_uniform_capacity: INITIAL_CUSTOM_DRAWS,
+            custom_pipelines: Vec::new(),
+            frame_quads: Vec::with_capacity(512),
+            frame_lines: Vec::with_capacity(128),
+            frame_tex_insts: Vec::with_capacity(1024),
+            frame_custom_uniforms: Vec::with_capacity(16),
+            frame_batches: Vec::with_capacity(64),
+        })
+    }
+
+    /// Reconfigures the swapchain alpha compositing mode at runtime (e.g. toggling Mica/Acrylic).
+    pub fn set_transparent(&mut self, transparent: bool) {
+        let next = pick_alpha_mode(&self.supported_alpha_modes, transparent);
+        if self.config.alpha_mode != next {
+            self.config.alpha_mode = next;
+            if self.config.width > 0 && self.config.height > 0 {
+                self.surface.configure(&self.device, &self.config);
+            }
+        }
+    }
+
+    /// Allocates a new RGBA8 GPU texture (reusing freed slots). Set `nearest = true` for pixel art.
+    pub fn create_texture(&mut self, width: u32, height: u32, nearest: bool) -> TextureId {
+        let sampler = if nearest {
+            &self.sampler_nearest
+        } else {
+            &self.sampler_linear
+        };
+        let tex = create_gpu_texture(
+            &self.device,
+            &self.tex_bgl,
+            sampler,
+            width.max(1),
+            height.max(1),
+            nearest,
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+        );
+        if let Some(slot_idx) = self.free_textures.pop() {
+            self.textures[slot_idx] = Some(tex);
+            TextureId(slot_idx)
+        } else {
+            let id = TextureId(self.textures.len());
+            self.textures.push(Some(tex));
+            id
+        }
+    }
+
+    /// Releases a user-allocated GPU texture and recycles its slot.
+    pub fn destroy_texture(&mut self, id: TextureId) {
+        if id == FONT_ATLAS_TEXTURE_ID {
+            return;
+        }
+        if let Some(slot) = self.textures.get_mut(id.0) {
+            if slot.take().is_some() {
+                self.free_textures.push(id.0);
+            }
+        }
+    }
+
+    /// Updates an existing GPU texture's RGBA8 pixel data (auto-resizing if dimensions changed).
+    pub fn update_texture(&mut self, id: TextureId, width: u32, height: u32, rgba: &[u8]) {
+        let max_dim = self.device.limits().max_texture_dimension_2d;
+        let width = width.clamp(1, max_dim);
+        let height = height.clamp(1, max_dim);
+        let expected = (width as usize)
+            .saturating_mul(height as usize)
+            .saturating_mul(4);
+        if rgba.len() < expected {
+            return;
+        }
+        let Some(Some(slot)) = self.textures.get_mut(id.0) else {
+            return;
+        };
+        if slot.width != width || slot.height != height {
+            let sampler = if slot.nearest {
+                &self.sampler_nearest
+            } else {
+                &self.sampler_linear
+            };
+            *slot = create_gpu_texture(
+                &self.device,
+                &self.tex_bgl,
+                sampler,
+                width,
+                height,
+                slot.nearest,
+                slot.format,
+            );
+        }
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &slot.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &rgba[..expected],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width * 4),
+                rows_per_image: Some(height),
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+
+    /// Registers a custom WGSL fragment shader with validation error capture (never panics on bad WGSL).
+    pub fn try_register_fragment_shader(
+        &mut self,
+        label: &str,
+        fragment_wgsl: &str,
+    ) -> Result<ShaderId, RenderError> {
+        let full_source = format!("{CUSTOM_SHADER_PRELUDE}\n{fragment_wgsl}");
+        self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let module = self
+            .device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(label),
+                source: wgpu::ShaderSource::Wgsl(full_source.into()),
+            });
+
+        let layout = self
+            .device
+            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some(label),
+                bind_group_layouts: &[&self.custom_bgl],
+                push_constant_ranges: &[],
+            });
+
+        let pipeline = create_alpha_pipeline(
+            &self.device,
+            label,
+            &layout,
+            &module,
+            &[],
+            self.format,
+        );
+
+        if let Some(err) = pollster::block_on(self.device.pop_error_scope()) {
+            return Err(RenderError::ShaderCompile(err.to_string()));
+        }
+
+        let id = ShaderId(self.custom_pipelines.len());
+        self.custom_pipelines.push(pipeline);
+        Ok(id)
+    }
+
+    /// Registers a custom WGSL fragment shader (panics with diagnostic if WGSL is invalid).
+    pub fn register_fragment_shader(&mut self, label: &str, fragment_wgsl: &str) -> ShaderId {
+        self.try_register_fragment_shader(label, fragment_wgsl)
+            .unwrap_or_else(|e| panic!("Failed to compile shader `{label}`: {e}"))
+    }
+
+    pub fn resize(&mut self, width: u32, height: u32) {
+        if width == 0 || height == 0 {
+            return;
+        }
+        self.config.width = width;
+        self.config.height = height;
+        self.surface.configure(&self.device, &self.config);
+    }
+
+    pub fn surface_size(&self) -> (u32, u32) {
+        (self.config.width, self.config.height)
+    }
+
+    pub fn render(&mut self, list: &DrawList, time: f32, scale_factor: f32) {
+        if self.config.width == 0 || self.config.height == 0 {
+            return;
+        }
+
+        // Upload dirty R8 font atlas pixels if new glyphs were rasterized this frame.
+        if let Some(atlas_pixels) = self.fonts.take_pixels_if_dirty() {
+            if let Some(Some(slot)) = self.textures.get(FONT_ATLAS_TEXTURE_ID.0) {
+                self.queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &slot.texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    atlas_pixels,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(ATLAS_SIZE),
+                        rows_per_image: Some(ATLAS_SIZE),
+                    },
+                    wgpu::Extent3d {
+                        width: ATLAS_SIZE,
+                        height: ATLAS_SIZE,
+                        depth_or_array_layers: 1,
+                    },
+                );
+            }
+        }
+
+        self.frame_quads.clear();
+        self.frame_lines.clear();
+        self.frame_tex_insts.clear();
+        self.frame_custom_uniforms.clear();
+        self.frame_batches.clear();
+
+        for cmd in &list.commands {
+            match cmd {
+                DrawCommand::Quad(inst) => {
+                    let idx = self.frame_quads.len() as u32;
+                    self.frame_quads.push(*inst);
+                    if let Some(Batch::Quads { count, .. }) = self.frame_batches.last_mut() {
+                        *count += 1;
+                    } else {
+                        self.frame_batches
+                            .push(Batch::Quads { start: idx, count: 1 });
+                    }
+                }
+                DrawCommand::Line(inst) => {
+                    let idx = self.frame_lines.len() as u32;
+                    self.frame_lines.push(*inst);
+                    if let Some(Batch::Lines { count, .. }) = self.frame_batches.last_mut() {
+                        *count += 1;
+                    } else {
+                        self.frame_batches
+                            .push(Batch::Lines { start: idx, count: 1 });
+                    }
+                }
+                DrawCommand::Textured {
+                    texture_id,
+                    instance,
+                } => {
+                    let idx = self.frame_tex_insts.len() as u32;
+                    self.frame_tex_insts.push(*instance);
+                    if let Some(Batch::Textured {
+                        texture_id: prev_id,
+                        count,
+                        ..
+                    }) = self.frame_batches.last_mut()
+                    {
+                        if *prev_id == *texture_id {
+                            *count += 1;
+                            continue;
+                        }
+                    }
+                    self.frame_batches.push(Batch::Textured {
+                        texture_id: *texture_id,
+                        start: idx,
+                        count: 1,
+                    });
+                }
+                DrawCommand::CustomShader {
+                    shader_id,
+                    uniforms,
+                    clip_rect,
+                } => {
+                    let uniform_idx = self.frame_custom_uniforms.len() as u32;
+                    self.frame_custom_uniforms.push(*uniforms);
+                    self.frame_batches.push(Batch::Custom {
+                        shader_id: *shader_id,
+                        uniform_idx,
+                        clip_rect: *clip_rect,
+                    });
+                }
+            }
+        }
+
+        // Grow GPU buffers if needed
+        if self.frame_quads.len() > self.quad_instance_capacity {
+            let new_cap = self.frame_quads.len().next_power_of_two();
+            self.quad_instance_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("tessera-quad-instances"),
+                size: (new_cap * std::mem::size_of::<QuadInstance>()) as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.quad_instance_capacity = new_cap;
+        }
+        if self.frame_lines.len() > self.line_instance_capacity {
+            let new_cap = self.frame_lines.len().next_power_of_two();
+            self.line_instance_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("tessera-line-instances"),
+                size: (new_cap * std::mem::size_of::<LineInstance>()) as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.line_instance_capacity = new_cap;
+        }
+        if self.frame_tex_insts.len() > self.tex_instance_capacity {
+            let new_cap = self.frame_tex_insts.len().next_power_of_two();
+            self.tex_instance_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("tessera-tex-instances"),
+                size: (new_cap * std::mem::size_of::<TexturedInstance>()) as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.tex_instance_capacity = new_cap;
+        }
+        if self.frame_custom_uniforms.len() > self.custom_uniform_capacity {
+            let new_cap = self.frame_custom_uniforms.len().next_power_of_two();
+            let (buf, bg) = create_custom_uniform_buffer(&self.device, &self.custom_bgl, new_cap);
+            self.custom_uniform_buf = buf;
+            self.custom_uniform_bg = bg;
+            self.custom_uniform_capacity = new_cap;
+        }
+
+        // Upload frame data
+        let globals = QuadGlobals {
+            viewport_size: [self.config.width as f32, self.config.height as f32],
+            time,
+            scale_factor,
+        };
+        self.queue
+            .write_buffer(&self.quad_globals_buf, 0, bytemuck::bytes_of(&globals));
+
+        if !self.frame_quads.is_empty() {
+            self.queue.write_buffer(
+                &self.quad_instance_buf,
+                0,
+                bytemuck::cast_slice(&self.frame_quads),
+            );
+        }
+        if !self.frame_lines.is_empty() {
+            self.queue.write_buffer(
+                &self.line_instance_buf,
+                0,
+                bytemuck::cast_slice(&self.frame_lines),
+            );
+        }
+        if !self.frame_tex_insts.is_empty() {
+            self.queue.write_buffer(
+                &self.tex_instance_buf,
+                0,
+                bytemuck::cast_slice(&self.frame_tex_insts),
+            );
+        }
+        if !self.frame_custom_uniforms.is_empty() {
+            self.queue.write_buffer(
+                &self.custom_uniform_buf,
+                0,
+                bytemuck::cast_slice(&self.frame_custom_uniforms),
+            );
+        }
+
+        let frame = match self.surface.get_current_texture() {
+            Ok(f) => f,
+            Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
+                self.surface.configure(&self.device, &self.config);
+                return;
+            }
+            Err(wgpu::SurfaceError::Timeout | wgpu::SurfaceError::OutOfMemory) => return,
+            Err(_) => return,
+        };
+
+        let view = frame
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let clear = list.clear_color.to_linear_array();
+        let clear_premul = if self.config.alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied {
+            [
+                clear[0] * clear[3],
+                clear[1] * clear[3],
+                clear[2] * clear[3],
+                clear[3],
+            ]
+        } else {
+            clear
+        };
+
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("tessera-frame-encoder"),
+            });
+
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("tessera-main-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: clear_premul[0] as f64,
+                            g: clear_premul[1] as f64,
+                            b: clear_premul[2] as f64,
+                            a: clear_premul[3] as f64,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+
+            let uniform_stride = std::mem::size_of::<CustomShaderUniforms>() as u32;
+            let surf_w = self.config.width;
+            let surf_h = self.config.height;
+
+            for batch in &self.frame_batches {
+                match *batch {
+                    Batch::Quads { start, count } => {
+                        pass.set_pipeline(&self.quad_pipeline);
+                        pass.set_bind_group(0, &self.quad_globals_bg, &[]);
+                        pass.set_vertex_buffer(0, self.quad_instance_buf.slice(..));
+                        pass.draw(0..6, start..(start + count));
+                    }
+                    Batch::Lines { start, count } => {
+                        pass.set_pipeline(&self.line_pipeline);
+                        pass.set_bind_group(0, &self.quad_globals_bg, &[]);
+                        pass.set_vertex_buffer(0, self.line_instance_buf.slice(..));
+                        pass.draw(0..6, start..(start + count));
+                    }
+                    Batch::Textured {
+                        texture_id,
+                        start,
+                        count,
+                    } => {
+                        if let Some(Some(tex)) = self.textures.get(texture_id.0) {
+                            pass.set_pipeline(&self.tex_pipeline);
+                            pass.set_bind_group(0, &self.quad_globals_bg, &[]);
+                            pass.set_bind_group(1, &tex.bind_group, &[]);
+                            pass.set_vertex_buffer(0, self.tex_instance_buf.slice(..));
+                            pass.draw(0..6, start..(start + count));
+                        }
+                    }
+                    Batch::Custom {
+                        shader_id,
+                        uniform_idx,
+                        clip_rect,
+                    } => {
+                        if let Some(pipeline) = self.custom_pipelines.get(shader_id.0) {
+                            // Hardware scissor clipping guarantees custom WGSL shaders never overflow scroll/clip boxes.
+                            let mut scissor_applied = false;
+                            if clip_rect[2] >= 0.0 {
+                                let x0 = clip_rect[0].floor().clamp(0.0, surf_w as f32) as u32;
+                                let y0 = clip_rect[1].floor().clamp(0.0, surf_h as f32) as u32;
+                                let x1 = (clip_rect[0] + clip_rect[2])
+                                    .ceil()
+                                    .clamp(0.0, surf_w as f32) as u32;
+                                let y1 = (clip_rect[1] + clip_rect[3])
+                                    .ceil()
+                                    .clamp(0.0, surf_h as f32) as u32;
+                                if x1 <= x0 || y1 <= y0 {
+                                    continue;
+                                }
+                                pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
+                                scissor_applied = true;
+                            }
+                            let offset = uniform_idx * uniform_stride;
+                            pass.set_pipeline(pipeline);
+                            pass.set_bind_group(0, &self.custom_uniform_bg, &[offset]);
+                            pass.draw(0..6, 0..1);
+                            if scissor_applied {
+                                pass.set_scissor_rect(0, 0, surf_w, surf_h);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        self.queue.submit(std::iter::once(encoder.finish()));
+        frame.present();
+    }
+}
+
+fn pick_alpha_mode(
+    modes: &[wgpu::CompositeAlphaMode],
+    transparent: bool,
+) -> wgpu::CompositeAlphaMode {
+    if transparent {
+        // Prefer PostMultiplied because fragment shaders output straight alpha;
+        // fall back to PreMultiplied if PostMultiplied is unsupported.
+        modes
+            .iter()
+            .copied()
+            .find(|m| *m == wgpu::CompositeAlphaMode::PostMultiplied)
+            .or_else(|| {
+                modes
+                    .iter()
+                    .copied()
+                    .find(|m| *m == wgpu::CompositeAlphaMode::PreMultiplied)
+            })
+            .unwrap_or(modes[0])
+    } else {
+        modes
+            .iter()
+            .copied()
+            .find(|m| *m == wgpu::CompositeAlphaMode::Opaque)
+            .unwrap_or(modes[0])
+    }
+}
+
+fn create_alpha_pipeline(
+    device: &wgpu::Device,
+    label: &str,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    buffers: &[wgpu::VertexBufferLayout<'_>],
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_main"),
+            buffers,
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_main"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: Default::default(),
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            ..Default::default()
+        },
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview: None,
+        cache: None,
+    })
+}
+
+fn create_gpu_texture(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    sampler: &wgpu::Sampler,
+    width: u32,
+    height: u32,
+    nearest: bool,
+    format: wgpu::TextureFormat,
+) -> GpuTexture {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("tessera-dynamic-texture"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("tessera-tex-bg"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+        ],
+    });
+    GpuTexture {
+        texture,
+        bind_group,
+        width,
+        height,
+        nearest,
+        format,
+    }
+}
+
+fn create_custom_uniform_buffer(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    capacity: usize,
+) -> (wgpu::Buffer, wgpu::BindGroup) {
+    let stride = std::mem::size_of::<CustomShaderUniforms>() as u64;
+    let buf = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("tessera-custom-shader-uniforms"),
+        size: capacity as u64 * stride,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("tessera-custom-shader-bg"),
+        layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                buffer: &buf,
+                offset: 0,
+                size: wgpu::BufferSize::new(stride),
+            }),
+        }],
+    });
+    (buf, bg)
+}

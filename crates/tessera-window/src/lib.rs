@@ -1,0 +1,216 @@
+//! Windows-first full-control windowing layer for Tessera.
+//!
+//! Provides unrestricted control over window chrome: frameless DWM shadow windows,
+//! custom resize borders, custom drag regions, Windows 11 rounded corners,
+//! native border hiding/coloring, and Mica/Acrylic system backdrops.
+
+pub mod config;
+#[cfg(windows)]
+pub mod win32;
+
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::{Arc, RwLock};
+use tessera_core::{Color, CursorIcon, HitTestRegion, Point, Size};
+use winit::window::{CursorIcon as WinitCursor, Window};
+
+pub use config::{ChromeMode, NativeBorder, SystemBackdrop, WindowConfig, WindowCorners};
+
+/// Callback invoked on every `WM_NCHITTEST` to classify points inside the window.
+///
+/// Arguments: `(logical_cursor_pos, logical_window_size, is_maximized)`.
+pub type HitTestCallback = Arc<dyn Fn(Point, Size, bool) -> HitTestRegion + Send + Sync>;
+
+/// Runtime controller for mutating window chrome, borders, DWM attributes, and state.
+#[derive(Clone)]
+pub struct WindowController {
+    window: Arc<Window>,
+    hit_test: Arc<RwLock<HitTestCallback>>,
+    chrome_mode: ChromeMode,
+    last_cursor: Arc<AtomicU8>,
+    needs_transparent: Arc<AtomicBool>,
+}
+
+impl WindowController {
+    pub fn new(window: Arc<Window>, config: &WindowConfig) -> Self {
+        let default_cb: HitTestCallback = Arc::new(default_hit_test(7.0, 40.0));
+        let hit_test = Arc::new(RwLock::new(default_cb));
+        let initial_transparent = config.transparent
+            || config.chrome == ChromeMode::RawFrameless
+            || config.backdrop != SystemBackdrop::None;
+
+        let controller = Self {
+            window: window.clone(),
+            hit_test: hit_test.clone(),
+            chrome_mode: config.chrome,
+            last_cursor: Arc::new(AtomicU8::new(0)),
+            needs_transparent: Arc::new(AtomicBool::new(initial_transparent)),
+        };
+
+        #[cfg(windows)]
+        {
+            win32::attach_window(&window, config, hit_test);
+        }
+
+        controller
+    }
+
+    pub fn raw_window(&self) -> &Arc<Window> {
+        &self.window
+    }
+
+    /// Replaces the non-client hit-test callback at runtime.
+    ///
+    /// Gives full control over resize borders, caption drag regions, and caption buttons.
+    pub fn set_hit_test(&self, callback: impl Fn(Point, Size, bool) -> HitTestRegion + Send + Sync + 'static) {
+        if let Ok(mut guard) = self.hit_test.write() {
+            *guard = Arc::new(callback);
+        }
+    }
+
+    /// Sets Windows 11 DWM rounded corner preference.
+    pub fn set_corners(&self, corners: WindowCorners) {
+        #[cfg(windows)]
+        win32::set_window_corners(&self.window, corners);
+    }
+
+    /// Sets Windows 11 system backdrop (None, Mica, Acrylic, MicaAlt).
+    pub fn set_backdrop(&self, backdrop: SystemBackdrop) {
+        self.needs_transparent.store(
+            backdrop != SystemBackdrop::None || self.chrome_mode == ChromeMode::RawFrameless,
+            Ordering::Relaxed,
+        );
+        #[cfg(windows)]
+        win32::set_system_backdrop(&self.window, backdrop, self.chrome_mode);
+    }
+
+    /// Returns `true` when the active backdrop or chrome mode requires a transparent swapchain.
+    pub fn needs_transparent_surface(&self) -> bool {
+        self.needs_transparent.load(Ordering::Relaxed)
+    }
+
+    /// Updates the OS mouse cursor icon (deduplicated to avoid redundant Win32 calls).
+    pub fn set_cursor(&self, cursor: CursorIcon) {
+        let code = match cursor {
+            CursorIcon::Default => 0,
+            CursorIcon::Pointer => 1,
+            CursorIcon::Text => 2,
+            CursorIcon::Grab => 3,
+            CursorIcon::Grabbing => 4,
+            CursorIcon::EwResize => 5,
+            CursorIcon::NsResize => 6,
+            CursorIcon::NotAllowed => 7,
+        };
+        if self.last_cursor.swap(code, Ordering::Relaxed) == code {
+            return;
+        }
+        let winit_cursor = match cursor {
+            CursorIcon::Default => WinitCursor::Default,
+            CursorIcon::Pointer => WinitCursor::Pointer,
+            CursorIcon::Text => WinitCursor::Text,
+            CursorIcon::Grab => WinitCursor::Grab,
+            CursorIcon::Grabbing => WinitCursor::Grabbing,
+            CursorIcon::EwResize => WinitCursor::EwResize,
+            CursorIcon::NsResize => WinitCursor::NsResize,
+            CursorIcon::NotAllowed => WinitCursor::NotAllowed,
+        };
+        self.window.set_cursor(winit_cursor);
+    }
+
+    /// Controls the Windows 11 1px native DWM border (`Hidden`, `SystemDefault`, or custom `Color`).
+    pub fn set_native_border(&self, border: NativeBorder) {
+        #[cfg(windows)]
+        win32::set_native_border(&self.window, border);
+    }
+
+    /// Toggles Windows immersive dark mode attribute (affects system menu & Mica/Acrylic tint).
+    pub fn set_dark_mode(&self, dark: bool) {
+        #[cfg(windows)]
+        win32::set_dark_mode(&self.window, dark);
+    }
+
+    pub fn minimize(&self) {
+        self.window.set_minimized(true);
+    }
+
+    pub fn is_maximized(&self) -> bool {
+        self.window.is_maximized()
+    }
+
+    pub fn set_maximized(&self, maximized: bool) {
+        self.window.set_maximized(maximized);
+    }
+
+    pub fn toggle_maximize(&self) {
+        let next = !self.window.is_maximized();
+        self.window.set_maximized(next);
+    }
+
+    pub fn start_drag(&self) {
+        let _ = self.window.drag_window();
+    }
+
+    pub fn set_title(&self, title: &str) {
+        self.window.set_title(title);
+    }
+
+    pub fn scale_factor(&self) -> f32 {
+        self.window.scale_factor() as f32
+    }
+
+    pub fn physical_size(&self) -> (u32, u32) {
+        let s = self.window.inner_size();
+        (s.width, s.height)
+    }
+
+    pub fn logical_size(&self) -> Size {
+        let s = self.window.inner_size();
+        let scale = self.scale_factor().max(1.0);
+        Size::new(s.width as f32 / scale, s.height as f32 / scale)
+    }
+
+    pub fn request_redraw(&self) {
+        self.window.request_redraw();
+    }
+
+    pub fn chrome_mode(&self) -> ChromeMode {
+        self.chrome_mode
+    }
+}
+
+/// Helper hit-test function for standard resize edges + top caption bar.
+pub fn default_hit_test(resize_grip: f32, titlebar_height: f32) -> impl Fn(Point, Size, bool) -> HitTestRegion + Send + Sync {
+    move |pos: Point, size: Size, is_maximized: bool| {
+        if !is_maximized {
+            let left = pos.x < resize_grip;
+            let right = pos.x >= size.width - resize_grip;
+            let top = pos.y < resize_grip;
+            let bottom = pos.y >= size.height - resize_grip;
+
+            match (left, right, top, bottom) {
+                (true, _, true, _) => return HitTestRegion::ResizeNorthWest,
+                (_, true, true, _) => return HitTestRegion::ResizeNorthEast,
+                (true, _, _, true) => return HitTestRegion::ResizeSouthWest,
+                (_, true, _, true) => return HitTestRegion::ResizeSouthEast,
+                (true, _, _, _) => return HitTestRegion::ResizeWest,
+                (_, true, _, _) => return HitTestRegion::ResizeEast,
+                (_, _, true, _) => return HitTestRegion::ResizeNorth,
+                (_, _, _, true) => return HitTestRegion::ResizeSouth,
+                _ => {}
+            }
+        }
+
+        if pos.y < titlebar_height {
+            HitTestRegion::Caption
+        } else {
+            HitTestRegion::Client
+        }
+    }
+}
+
+/// Utility helper for checking custom border color.
+pub fn border_color_option(color: Option<Color>) -> NativeBorder {
+    match color {
+        Some(c) => NativeBorder::Color(c),
+        None => NativeBorder::Hidden,
+    }
+}

@@ -1,0 +1,130 @@
+//! Window configuration options including Windows DWM chrome and border control.
+
+use tessera_core::{Color, Size};
+
+/// How the OS window frame is constructed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ChromeMode {
+    /// Removes the native titlebar and border via `WM_NCCALCSIZE` while preserving
+    /// native DWM drop shadow, Aero Snap, Win+Arrow snapping, and Snap Layouts.
+    /// Tessera owns 100% of the visual border and titlebar.
+    #[default]
+    CustomBorderless,
+    /// Standard OS window decorations.
+    Native,
+    /// Fully undecorated transparent window with no OS chrome or DWM frame
+    /// (ideal for floating HUDs, overlays, and custom-shaped windows).
+    RawFrameless,
+}
+
+/// Windows 11 DWM corner rounding preference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WindowCorners {
+    Default,
+    Square,
+    #[default]
+    Round,
+    RoundSmall,
+}
+
+/// Windows 11 DWM system backdrop material (`DWMWA_SYSTEMBACKDROP_TYPE`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SystemBackdrop {
+    #[default]
+    None,
+    Mica,
+    Acrylic,
+    MicaAlt,
+}
+
+/// Controls the Windows 11 1px native DWM window border (`DWMWA_BORDER_COLOR`).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum NativeBorder {
+    /// Hides the native OS border completely (`DWMWA_COLOR_NONE`) so Tessera draws the border.
+    #[default]
+    Hidden,
+    /// Lets Windows choose the border color.
+    SystemDefault,
+    /// Sets a specific RGB color on the native DWM border.
+    Color(Color),
+}
+
+#[derive(Debug, Clone)]
+pub struct WindowConfig {
+    pub title: String,
+    pub size: Size,
+    pub min_size: Option<Size>,
+    pub chrome: ChromeMode,
+    pub corners: WindowCorners,
+    pub backdrop: SystemBackdrop,
+    pub native_border: NativeBorder,
+    pub dark_mode: bool,
+    pub transparent: bool,
+    pub resizable: bool,
+}
+
+impl Default for WindowConfig {
+    fn default() -> Self {
+        Self {
+            title: "Tessera App".to_string(),
+            size: Size::new(1120.0, 720.0),
+            min_size: Some(Size::new(480.0, 320.0)),
+            chrome: ChromeMode::CustomBorderless,
+            corners: WindowCorners::Round,
+            backdrop: SystemBackdrop::None,
+            native_border: NativeBorder::Hidden,
+            dark_mode: true,
+            transparent: false,
+            resizable: true,
+        }
+    }
+}
+
+impl WindowConfig {
+    pub fn new(title: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            ..Default::default()
+        }
+    }
+
+    pub fn with_size(mut self, width: f32, height: f32) -> Self {
+        self.size = Size::new(width, height);
+        self
+    }
+
+    pub fn with_min_size(mut self, width: f32, height: f32) -> Self {
+        self.min_size = Some(Size::new(width, height));
+        self
+    }
+
+    pub fn with_chrome(mut self, chrome: ChromeMode) -> Self {
+        self.chrome = chrome;
+        self
+    }
+
+    pub fn with_corners(mut self, corners: WindowCorners) -> Self {
+        self.corners = corners;
+        self
+    }
+
+    pub fn with_backdrop(mut self, backdrop: SystemBackdrop) -> Self {
+        self.backdrop = backdrop;
+        self
+    }
+
+    pub fn with_native_border(mut self, native_border: NativeBorder) -> Self {
+        self.native_border = native_border;
+        self
+    }
+
+    pub fn with_dark_mode(mut self, dark_mode: bool) -> Self {
+        self.dark_mode = dark_mode;
+        self
+    }
+
+    pub fn with_transparent(mut self, transparent: bool) -> Self {
+        self.transparent = transparent;
+        self
+    }
+}

@@ -1,0 +1,399 @@
+//! **tessera-ui** — Generational Arena `UiTree`, open `CustomWidget` registry,
+//! fine-grained signal graph, lexical scopes, component expansion, and live `.tess` hot-reload.
+
+pub mod anim_state;
+pub mod icons;
+pub mod loader;
+pub mod runtime;
+pub mod tree;
+pub mod value;
+pub mod widget;
+
+pub use icons::draw_named_icon;
+pub use runtime::{HitRegionSnapshot, TessRuntime};
+pub use tree::{
+    AlignKind, AnchorKind, LayoutStyle, NodeId, ScopeId, UiNode, UiTree, VisualStyle, WidgetKind,
+};
+pub use value::{parse_hex_color, ActionEvent, Bindings, UiValue};
+pub use widget::{CustomWidget, WidgetRegistry};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tessera_core::{
+        Color, CursorIcon, HitTestRegion, ImeEvent, Key, KeyState, Modifiers, MouseButton, Point,
+        PointerEvent, Rect, Size,
+    };
+    use tessera_render::Painter;
+
+    #[test]
+    fn automatic_draggable_and_interactive_override() {
+        let src = r#"
+            window("Test") {
+                row {
+                    h: 40
+                    draggable: true
+                    text("Title")
+                    spacer()
+                    button("Save") {
+                        w: 80, h: 28
+                        on_click: app.save()
+                    }
+                }
+            }
+        "#;
+        let mut rt = TessRuntime::from_source(src).unwrap();
+        let bindings = Bindings::new();
+        rt.update(0.016, Size::new(800.0, 600.0), &bindings);
+
+        let snap = rt.hit_snapshot().read().unwrap().clone();
+        assert_eq!(
+            snap.classify(Point::new(300.0, 20.0), Size::new(800.0, 600.0), false),
+            HitTestRegion::Caption
+        );
+        assert_eq!(
+            snap.classify(Point::new(760.0, 20.0), Size::new(800.0, 600.0), false),
+            HitTestRegion::Client
+        );
+    }
+
+    #[test]
+    fn local_state_toggle_on_click() {
+        let src = r#"
+            window("StateTest") {
+                state open: false
+                button("Toggle") {
+                    w: 100, h: 32
+                    on_click: open = !open
+                }
+            }
+        "#;
+        let mut rt = TessRuntime::from_source(src).unwrap();
+        let bindings = Bindings::new();
+        rt.update(0.016, Size::new(400.0, 300.0), &bindings);
+        assert_eq!(rt.local_state("open"), Some(&UiValue::Bool(false)));
+
+        let p = Point::new(50.0, 16.0);
+        rt.on_pointer(
+            PointerEvent::Pressed {
+                button: MouseButton::Left,
+                position: p,
+            },
+            &bindings,
+        );
+        rt.on_pointer(
+            PointerEvent::Released {
+                button: MouseButton::Left,
+                position: p,
+            },
+            &bindings,
+        );
+        assert_eq!(rt.local_state("open"), Some(&UiValue::Bool(true)));
+    }
+
+    #[test]
+    fn retained_input_cursor_editing_and_ime() {
+        let src = r#"
+            window("InputTest") {
+                input(app.name) {
+                    w: 200, h: 34
+                    on_change: app.set_name(value)
+                }
+            }
+        "#;
+        let mut rt = TessRuntime::from_source(src).unwrap();
+        let mut bindings = Bindings::new();
+        bindings.set_str("app.name", "ab");
+        rt.update(0.016, Size::new(400.0, 200.0), &bindings);
+
+        // Focus near end of input
+        rt.on_pointer(
+            PointerEvent::Pressed {
+                button: MouseButton::Left,
+                position: Point::new(150.0, 16.0),
+            },
+            &bindings,
+        );
+        // Move left once and insert 'X' -> "aXb"
+        rt.on_key(Key::ArrowLeft, KeyState::Pressed, &bindings);
+        let (consumed, actions) =
+            rt.on_key(Key::Character("X".into()), KeyState::Pressed, &bindings);
+        assert!(consumed);
+        assert_eq!(actions[0].arg_str(0), Some("aXb"));
+
+        // Home + Delete removes 'a' -> "Xb"
+        rt.on_key(Key::Home, KeyState::Pressed, &bindings);
+        let (_, actions) = rt.on_key(Key::Delete, KeyState::Pressed, &bindings);
+        assert_eq!(actions[0].arg_str(0), Some("Xb"));
+
+        // Ctrl+A + IME commit replaces all -> "ğü"
+        rt.on_modifiers(Modifiers {
+            ctrl: true,
+            ..Default::default()
+        });
+        rt.on_key(Key::Character("a".into()), KeyState::Pressed, &bindings);
+        rt.on_modifiers(Modifiers::default());
+        let (ime_ok, actions) = rt.on_ime(ImeEvent::Commit("ğü".into()), &bindings);
+        assert!(ime_ok);
+        assert_eq!(actions[0].arg_str(0), Some("ğü"));
+    }
+
+    #[test]
+    fn parse_hex_color_safe_on_utf8() {
+        assert!(parse_hex_color("9×").is_none());
+        assert!(parse_hex_color("32×32").is_none());
+        assert!(parse_hex_color("#B4BEFE").is_some());
+    }
+
+    #[test]
+    fn keyed_each_recycles_slots_without_memory_leak() {
+        let src = r#"
+            window("Test") {
+                col {
+                    each(app.toasts) {
+                        row { text(item.text) { size: 12 } }
+                    }
+                }
+            }
+        "#;
+        let mut rt = TessRuntime::from_source(src).unwrap();
+        let mut bindings = Bindings::new();
+        bindings.set_list("app.toasts", Vec::new());
+        rt.update(0.016, Size::new(800.0, 600.0), &bindings);
+        let root_before = rt.tree.root;
+
+        let make = |id: u64, msg: &str| {
+            let mut m = std::collections::HashMap::new();
+            m.insert("id".into(), UiValue::Number(id as f64));
+            m.insert("text".into(), UiValue::String(msg.into()));
+            m
+        };
+
+        // Add & expire 50 items one by one -> arena capacity must stay bounded (free-list reuse!)
+        for i in 1..=50u64 {
+            bindings.set_list("app.toasts", vec![make(i, &format!("Msg {i}"))]);
+            rt.update(0.016, Size::new(800.0, 600.0), &bindings);
+        }
+        bindings.set_list("app.toasts", Vec::new());
+        rt.update(0.016, Size::new(800.0, 600.0), &bindings);
+
+        assert_eq!(rt.tree.root, root_before);
+        assert!(
+            rt.tree.slot_capacity() < 16,
+            "Arena leaked slots: capacity was {}",
+            rt.tree.slot_capacity()
+        );
+    }
+
+    #[test]
+    fn fine_grained_sync_only_touches_subscribed_nodes() {
+        let src = r#"
+            window("FineGrained") {
+                col {
+                    text(app.fps) { w: 100 }
+                    text(app.title) { w: 100 }
+                    text("Static 1")
+                    text("Static 2")
+                    text("Static 3")
+                }
+            }
+        "#;
+        let mut rt = TessRuntime::from_source(src).unwrap();
+        let mut bindings = Bindings::new();
+        bindings.set_str("app.fps", "60");
+        bindings.set_str("app.title", "Hello");
+        rt.update(0.016, Size::new(400.0, 300.0), &bindings);
+
+        // Mutate ONLY `app.fps` -> ONLY 1 node should be synced!
+        bindings.set_str("app.fps", "120");
+        rt.update(0.016, Size::new(400.0, 300.0), &bindings);
+        assert_eq!(rt.last_synced_nodes(), 1);
+
+        // Idle frame -> 0 nodes synced!
+        rt.update(0.016, Size::new(400.0, 300.0), &bindings);
+        assert_eq!(rt.last_synced_nodes(), 0);
+    }
+
+    #[test]
+    fn theme_switch_preserves_explicit_static_colors() {
+        let src = r#"
+            window("ThemeTest") {
+                button("Custom") {
+                    id: "custom_btn"
+                    w: 100, h: 32
+                    bg: #FF0000
+                }
+            }
+        "#;
+        let mut rt = TessRuntime::from_source(src).unwrap();
+        let mut bindings = Bindings::new();
+        rt.update(0.016, Size::new(400.0, 300.0), &bindings);
+
+        bindings.apply_pastel_light();
+        rt.update(0.016, Size::new(400.0, 300.0), &bindings);
+
+        let btn_id = rt.tree.by_id("custom_btn").unwrap();
+        let btn = rt.tree.get(btn_id).unwrap();
+        assert_eq!(btn.style.bg, Color::hex(0xFF0000));
+    }
+
+    #[test]
+    fn modal_blocks_click_through_to_underlying_buttons() {
+        let src = r#"
+            window("ModalTest") {
+                stack {
+                    button("Behind") {
+                        anchor: top_left
+                        w: 200, h: 200
+                        on_click: app.behind_clicked()
+                    }
+                    if(app.modal) {
+                        stack {
+                            anchor: fill
+                            modal: true
+                            bg: #00000088
+                        }
+                    }
+                }
+            }
+        "#;
+        let mut rt = TessRuntime::from_source(src).unwrap();
+        let mut bindings = Bindings::new();
+        bindings.set_bool("app.modal", true);
+        rt.update(0.016, Size::new(400.0, 300.0), &bindings);
+
+        let p = Point::new(50.0, 50.0);
+        let (consumed, actions1) = rt.on_pointer(
+            PointerEvent::Pressed {
+                button: MouseButton::Left,
+                position: p,
+            },
+            &bindings,
+        );
+        let (_, actions2) = rt.on_pointer(
+            PointerEvent::Released {
+                button: MouseButton::Left,
+                position: p,
+            },
+            &bindings,
+        );
+        assert!(consumed);
+        assert!(actions1.is_empty());
+        assert!(actions2.is_empty());
+    }
+
+    #[test]
+    fn reusable_component_with_isolated_local_state() {
+        let src = r#"
+            component ToggleChip(title) {
+                button(title) {
+                    state on: false
+                    w: 80, h: 30
+                    active: on
+                    on_click: on = !on
+                }
+            }
+            window("CompTest") {
+                row {
+                    ToggleChip("A") { id: "chip_a" }
+                    ToggleChip("B") { id: "chip_b" }
+                }
+            }
+        "#;
+        let mut rt = TessRuntime::from_source(src).unwrap();
+        let bindings = Bindings::new();
+        rt.update(0.016, Size::new(300.0, 100.0), &bindings);
+
+        // Click chip A only -> chip A becomes active, chip B stays inactive!
+        let p_a = Point::new(20.0, 15.0);
+        rt.on_pointer(
+            PointerEvent::Pressed {
+                button: MouseButton::Left,
+                position: p_a,
+            },
+            &bindings,
+        );
+        rt.on_pointer(
+            PointerEvent::Released {
+                button: MouseButton::Left,
+                position: p_a,
+            },
+            &bindings,
+        );
+        rt.update(0.016, Size::new(300.0, 100.0), &bindings);
+
+        let a = rt.tree.get(rt.tree.by_id("chip_a").unwrap()).unwrap();
+        let b = rt.tree.get(rt.tree.by_id("chip_b").unwrap()).unwrap();
+        assert!(a.style.active);
+        assert!(!b.style.active);
+    }
+
+    #[test]
+    fn open_custom_widget_registry_works_from_tess() {
+        struct Meter {
+            level: f32,
+        }
+        impl CustomWidget for Meter {
+            fn set_primary_arg(&mut self, value: &UiValue) {
+                self.level = value.as_f32().unwrap_or(0.0);
+            }
+            fn paint(&self, _rect: Rect, _painter: &mut Painter<'_>) {}
+            fn is_interactive(&self) -> bool {
+                true
+            }
+            fn cursor_icon(&self) -> CursorIcon {
+                CursorIcon::Pointer
+            }
+        }
+
+        let mut reg = WidgetRegistry::new();
+        reg.register("meter", || Meter { level: 0.0 });
+        let src = r#"
+            window("Custom") {
+                meter(0.75) { id: "m1", w: 120, h: 24 }
+            }
+        "#;
+        let mut rt = TessRuntime::from_source_with_registry(src, reg).unwrap();
+        let bindings = Bindings::new();
+        rt.update(0.016, Size::new(300.0, 200.0), &bindings);
+
+        let mid = rt.tree.by_id("m1").unwrap();
+        assert!(matches!(
+            rt.tree.get(mid).unwrap().widget,
+            WidgetKind::Custom { ref name, .. } if name == "meter"
+        ));
+    }
+
+    #[test]
+    fn sparse_visual_anim_skips_static_nodes() {
+        let src = r#"
+            window("Sparse") {
+                col {
+                    text("Static")
+                    spacer()
+                    divider()
+                    button("Click") { w: 80, h: 30 }
+                }
+            }
+        "#;
+        let rt = TessRuntime::from_source(src).unwrap();
+        let mut static_without_anim = 0;
+        let mut interactive_with_anim = 0;
+        for id in rt.tree.live_ids() {
+            let n = rt.tree.get(id).unwrap();
+            match n.widget {
+                WidgetKind::Text { .. } | WidgetKind::Spacer | WidgetKind::Divider => {
+                    assert!(n.visual_anim.is_none());
+                    static_without_anim += 1;
+                }
+                WidgetKind::Button { .. } => {
+                    assert!(n.visual_anim.is_some());
+                    interactive_with_anim += 1;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(static_without_anim, 3);
+        assert_eq!(interactive_with_anim, 1);
+    }
+}
