@@ -25,6 +25,12 @@ use crate::loader::{
 use crate::tree::{AlignKind, AnchorKind, NodeId, ScopeId, UiNode, UiTree, WidgetKind};
 use crate::value::{ActionEvent, Bindings, UiValue};
 use crate::widget::{CustomWidget, WidgetRegistry};
+use crate::widgets_ext::{
+    context_menu_rect, cursor_to_line_col, dialog_panel_rect, draw_callout,
+    draw_context_menu_popup, draw_kbd_pill, draw_select_popup, draw_skeleton_widget,
+    draw_spinner_widget, drawer_panel_rect, filter_select_options, format_stepper_value,
+    line_col_to_cursor, select_popup_rect, stepper_rects, textarea_hit_test,
+};
 
 /// Spatial region exported to `tessera-window` for automatic `WM_NCHITTEST` classification
 /// (including Windows 11 Snap Layouts for native caption button roles).
@@ -126,12 +132,13 @@ pub struct TessRuntime {
     pressed: Option<NodeId>,
     focused: Option<NodeId>,
     focus_visible: bool,
+    open_select: Option<NodeId>,
     dragging_slider: Option<NodeId>,
     dragging_scrollbar: Option<NodeId>,
     hover_start: Instant,
     clock: f32,
     active_theme: Theme,
-    tooltip_text: Option<(String, Rect)>,
+    tooltip_text: Option<(String, Option<String>, Rect)>,
     tooltip_alpha: Spring,
     tooltip_slide: Spring,
     tooltip_bg: Color,
@@ -225,6 +232,7 @@ impl TessRuntime {
             pressed: None,
             focused: None,
             focus_visible: false,
+            open_select: None,
             dragging_slider: None,
             dragging_scrollbar: None,
             hover_start: Instant::now(),
@@ -286,7 +294,7 @@ impl TessRuntime {
             return CursorIcon::NotAllowed;
         }
         match &n.widget {
-            WidgetKind::TextInput { .. } => CursorIcon::Text,
+            WidgetKind::TextInput { .. } | WidgetKind::TextArea { .. } => CursorIcon::Text,
             WidgetKind::Slider { .. } => CursorIcon::Grab,
             WidgetKind::Custom { widget, .. } => widget.cursor_icon(),
             _ if n.is_interactive() => CursorIcon::Pointer,
@@ -324,6 +332,7 @@ impl TessRuntime {
                 self.hovered = None;
                 self.pressed = None;
                 self.focused = None;
+                self.open_select = None;
                 self.dragging_slider = None;
                 self.dragging_scrollbar = None;
                 let prev_locals = self.root_locals_snapshot();
@@ -459,14 +468,14 @@ impl TessRuntime {
             HitOutcome::Hit(h) => Some(h),
             _ => None,
         };
-        let new_hover = found_hover.as_ref().map(|(id, _, _)| *id);
+        let new_hover = found_hover.as_ref().map(|(id, _, _, _)| *id);
         if new_hover != prev_hover {
             self.hovered = new_hover;
             self.hover_start = Instant::now();
         }
-        if let Some((_, Some(tip), rect)) = found_hover {
+        if let Some((_, Some(tip), shortcut, rect)) = found_hover {
             if self.hover_start.elapsed().as_millis() >= 280 {
-                self.tooltip_text = Some((tip, rect));
+                self.tooltip_text = Some((tip, shortcut, rect));
                 self.tooltip_alpha.set_target(1.0);
                 self.tooltip_slide.set_target(0.0);
             } else {
@@ -486,14 +495,22 @@ impl TessRuntime {
 
         // Step sparse per-node visual & control springs
         animating |= self.step_visual_springs(root_id, dt);
-        if self.focused.is_some() {
-            if let Some(fid) = self.focused {
-                if matches!(
-                    self.tree.get(fid).map(|n| &n.widget),
-                    Some(WidgetKind::TextInput { .. })
-                ) {
-                    animating = true; // smooth blinking text caret
-                }
+        if self.open_select.is_some() {
+            animating = true;
+        }
+        if let Some(fid) = self.focused {
+            if matches!(
+                self.tree.get(fid).map(|n| &n.widget),
+                Some(
+                    WidgetKind::TextInput { .. }
+                        | WidgetKind::TextArea { .. }
+                        | WidgetKind::Stepper {
+                            editing_text: Some(_),
+                            ..
+                        }
+                )
+            ) {
+                animating = true; // smooth blinking text caret
             }
         }
 
@@ -519,6 +536,65 @@ impl TessRuntime {
         match event {
             PointerEvent::Moved(pos) => {
                 self.cursor = pos;
+                // Update hover highlight inside open Select popup
+                if let Some(sel_id) = self.open_select {
+                    if let Some(n) = self.tree.get_mut(sel_id) {
+                        if let WidgetKind::Select {
+                            options,
+                            searchable,
+                            open: true,
+                            query,
+                            highlighted,
+                            ..
+                        } = &mut n.widget
+                        {
+                            let filtered = filter_select_options(options, query);
+                            let popup = select_popup_rect(
+                                n.rect,
+                                self.last_viewport,
+                                *searchable,
+                                filtered.len(),
+                            );
+                            if popup.contains(pos) {
+                                let list_y = popup.y + 6.0 + if *searchable { 36.0 } else { 0.0 };
+                                if pos.y >= list_y && !filtered.is_empty() {
+                                    let idx = ((pos.y - list_y) / 32.0).floor() as usize;
+                                    if idx < filtered.len().min(7) {
+                                        *highlighted = idx;
+                                    }
+                                }
+                                return (true, actions);
+                            }
+                        }
+                    }
+                }
+                // Update hover highlight inside open ContextMenu
+                if let Some(cm_id) = self.find_open_context_menu(root_id) {
+                    if let Some(n) = self.tree.get_mut(cm_id) {
+                        if let WidgetKind::ContextMenu {
+                            open: true,
+                            items,
+                            anchor_pos,
+                            highlighted,
+                        } = &mut n.widget
+                        {
+                            let anchor = anchor_pos.unwrap_or(Point::new(n.rect.x, n.rect.y));
+                            let mr = context_menu_rect(anchor, items, self.last_viewport);
+                            if mr.contains(pos) {
+                                let mut y = mr.y + 5.0;
+                                for (idx, item) in items.iter().enumerate() {
+                                    let row_h = if item.separator { 9.0 } else { 31.0 };
+                                    if !item.separator && !item.disabled && pos.y >= y && pos.y < y + row_h {
+                                        *highlighted = idx;
+                                        break;
+                                    }
+                                    y += row_h;
+                                }
+                                return (true, actions);
+                            }
+                        }
+                    }
+                }
                 if let Some(sid) = self.dragging_scrollbar {
                     self.drag_scrollbar_to(sid, pos.y);
                     return (true, actions);
@@ -550,10 +626,71 @@ impl TessRuntime {
                 (false, actions)
             }
             PointerEvent::Pressed {
+                button: MouseButton::Right,
+                position,
+            } => {
+                self.cursor = position;
+                self.close_open_select();
+                if let HitOutcome::Hit(hit_id) =
+                    self.find_deepest_context_menu_target(root_id, position, None)
+                {
+                    if let Some(n) = self.tree.get(hit_id) {
+                        if let Some(expr) = n.on_context_menu.clone() {
+                            let scope = n.scope;
+                            self.execute_event_expr(
+                                &expr,
+                                scope,
+                                bindings,
+                                Some(UiValue::Tuple(vec![
+                                    UiValue::Number(position.x as f64),
+                                    UiValue::Number(position.y as f64),
+                                ])),
+                                &mut actions,
+                            );
+                            return (true, actions);
+                        }
+                    }
+                }
+                (false, actions)
+            }
+            PointerEvent::Pressed {
                 button: MouseButton::Left,
                 position,
             } => {
                 self.cursor = position;
+
+                // Priority 1: Open Select dropdown popup
+                if let Some(sel_id) = self.open_select {
+                    let outcome = self.handle_open_select_click(sel_id, position, bindings, &mut actions);
+                    if outcome {
+                        return (true, actions);
+                    }
+                }
+
+                // Priority 2: Open ContextMenu
+                if let Some(cm_id) = self.find_open_context_menu(root_id) {
+                    self.handle_open_context_menu_click(cm_id, position, bindings, &mut actions);
+                    return (true, actions);
+                }
+
+                // Priority 3: Open Popover (outside click dismisses)
+                if let Some(pop_id) = self.find_open_popover(root_id) {
+                    let pop_rect = self.popover_card_rect(pop_id);
+                    if !pop_rect.contains(position) {
+                        self.fire_node_close(pop_id, bindings, &mut actions);
+                        return (true, actions);
+                    }
+                }
+
+                // Priority 4: Open Drawer or Dialog (scrim or close button dismisses)
+                if let Some(ov_id) = self.find_open_modal_widget(root_id) {
+                    if let Some((panel_rect, close_rect)) = self.modal_widget_rects(ov_id) {
+                        if !panel_rect.contains(position) || close_rect.contains(position) {
+                            self.fire_node_close(ov_id, bindings, &mut actions);
+                            return (true, actions);
+                        }
+                    }
+                }
 
                 // Check draggable scrollbar thumb/track hit first.
                 if let HitOutcome::Hit((sid, _)) = self.find_scrollable(root_id, position, None) {
@@ -578,6 +715,31 @@ impl TessRuntime {
                                 clearable: bool,
                                 non_empty: bool,
                             },
+                            TextArea {
+                                rect: Rect,
+                                pad_x: f32,
+                                pad_y: f32,
+                                scroll_y: f32,
+                                font_size: f32,
+                                font_kind: FontKind,
+                            },
+                            Stepper {
+                                rect: Rect,
+                                has_label: bool,
+                                value: f32,
+                                min: f32,
+                                max: f32,
+                                step: f32,
+                            },
+                            Select,
+                            Chip {
+                                rect: Rect,
+                                removable: bool,
+                            },
+                            Callout {
+                                rect: Rect,
+                                dismissible: bool,
+                            },
                             Slider,
                             ToggleBool(bool),
                             Custom(Rect),
@@ -597,6 +759,38 @@ impl TessRuntime {
                                     has_icon: icon.is_some(),
                                     clearable: *clearable,
                                     non_empty: !value.is_empty(),
+                                },
+                                WidgetKind::TextArea { scroll_y, .. } => PressAction::TextArea {
+                                    rect: n.rect,
+                                    pad_x: n.layout.pad_x,
+                                    pad_y: n.layout.pad_y,
+                                    scroll_y: *scroll_y,
+                                    font_size: n.style.font_size,
+                                    font_kind: n.style.font_kind,
+                                },
+                                WidgetKind::Stepper {
+                                    label,
+                                    value,
+                                    min,
+                                    max,
+                                    step,
+                                    ..
+                                } => PressAction::Stepper {
+                                    rect: n.rect,
+                                    has_label: label.is_some(),
+                                    value: *value,
+                                    min: *min,
+                                    max: *max,
+                                    step: *step,
+                                },
+                                WidgetKind::Select { .. } => PressAction::Select,
+                                WidgetKind::Chip { removable, .. } => PressAction::Chip {
+                                    rect: n.rect,
+                                    removable: *removable,
+                                },
+                                WidgetKind::Callout { dismissible, .. } => PressAction::Callout {
+                                    rect: n.rect,
+                                    dismissible: *dismissible,
                                 },
                                 WidgetKind::Slider { .. } => PressAction::Slider,
                                 WidgetKind::Toggle { checked, .. }
@@ -623,7 +817,6 @@ impl TessRuntime {
                             } => {
                                 self.focused = Some(hit_id);
                                 self.focus_visible = false;
-                                // Clicking the right-hand clear button clears the input immediately.
                                 if clearable && non_empty && position.x >= rect.right() - 28.0 {
                                     let (expr, scope) = if let Some(n) = self.tree.get_mut(hit_id) {
                                         if let WidgetKind::TextInput {
@@ -670,6 +863,109 @@ impl TessRuntime {
                                         );
                                         *select_all = false;
                                     }
+                                }
+                                return (true, actions);
+                            }
+                            PressAction::TextArea {
+                                rect,
+                                pad_x,
+                                pad_y,
+                                scroll_y,
+                                font_size,
+                                font_kind,
+                            } => {
+                                self.focused = Some(hit_id);
+                                self.focus_visible = false;
+                                if let Some(n) = self.tree.get_mut(hit_id) {
+                                    if let WidgetKind::TextArea {
+                                        value,
+                                        cursor,
+                                        select_all,
+                                        ..
+                                    } = &mut n.widget
+                                    {
+                                        let lx = (position.x - (rect.x + pad_x)).max(0.0);
+                                        let ly = (position.y - (rect.y + pad_y) + scroll_y).max(0.0);
+                                        *cursor = textarea_hit_test(
+                                            value, lx, ly, font_size, font_kind, measurer,
+                                        );
+                                        *select_all = false;
+                                    }
+                                }
+                                return (true, actions);
+                            }
+                            PressAction::Stepper {
+                                rect,
+                                has_label,
+                                value,
+                                min,
+                                max,
+                                step,
+                            } => {
+                                self.focused = Some(hit_id);
+                                self.focus_visible = false;
+                                let (_, minus_r, _, plus_r) = stepper_rects(rect, has_label);
+                                if minus_r.contains(position) {
+                                    let next = (value - step).clamp(min, max);
+                                    if let Some(n) = self.tree.get_mut(hit_id) {
+                                        if let WidgetKind::Stepper {
+                                            value: v,
+                                            editing_text,
+                                            ..
+                                        } = &mut n.widget
+                                        {
+                                            *v = next;
+                                            *editing_text = None;
+                                        }
+                                    }
+                                    self.fire_node_change(
+                                        hit_id,
+                                        UiValue::Number(next as f64),
+                                        bindings,
+                                        &mut actions,
+                                    );
+                                } else if plus_r.contains(position) {
+                                    let next = (value + step).clamp(min, max);
+                                    if let Some(n) = self.tree.get_mut(hit_id) {
+                                        if let WidgetKind::Stepper {
+                                            value: v,
+                                            editing_text,
+                                            ..
+                                        } = &mut n.widget
+                                        {
+                                            *v = next;
+                                            *editing_text = None;
+                                        }
+                                    }
+                                    self.fire_node_change(
+                                        hit_id,
+                                        UiValue::Number(next as f64),
+                                        bindings,
+                                        &mut actions,
+                                    );
+                                }
+                                return (true, actions);
+                            }
+                            PressAction::Select => {
+                                self.focused = Some(hit_id);
+                                self.focus_visible = false;
+                                self.toggle_select(hit_id);
+                                return (true, actions);
+                            }
+                            PressAction::Chip { rect, removable } => {
+                                if removable && position.x >= rect.right() - 22.0 {
+                                    self.pressed = None;
+                                    self.fire_node_close(hit_id, bindings, &mut actions);
+                                }
+                                return (true, actions);
+                            }
+                            PressAction::Callout { rect, dismissible } => {
+                                if dismissible
+                                    && position.x >= rect.right() - 34.0
+                                    && position.y <= rect.y + 38.0
+                                {
+                                    self.pressed = None;
+                                    self.fire_node_close(hit_id, bindings, &mut actions);
                                 }
                                 return (true, actions);
                             }
@@ -749,6 +1045,9 @@ impl TessRuntime {
                             | WidgetKind::Checkbox { .. }
                             | WidgetKind::Radio { .. }
                             | WidgetKind::TextInput { .. }
+                            | WidgetKind::TextArea { .. }
+                            | WidgetKind::Stepper { .. }
+                            | WidgetKind::Select { .. }
                     );
                     if !node.style.disabled && is_click_widget && node.rect.contains(position) {
                         if let Some(expr) = node.on_click.clone() {
@@ -761,6 +1060,21 @@ impl TessRuntime {
                 (false, actions)
             }
             PointerEvent::Wheel { delta_y, .. } => {
+                // Allow vertical scrolling inside a hovered TextArea
+                if let Some(hid) = self.hovered {
+                    if let Some(n) = self.tree.get_mut(hid) {
+                        if let WidgetKind::TextArea { value, scroll_y, .. } = &mut n.widget {
+                            let line_h = (n.style.font_size * 1.44).round().max(16.0);
+                            let lines = value.split('\n').count().max(1) as f32;
+                            let content_h = lines * line_h + n.layout.pad_y * 2.0;
+                            let max_s = (content_h - n.rect.height).max(0.0);
+                            if max_s > 0.5 {
+                                *scroll_y = (*scroll_y - delta_y * 1.2).clamp(0.0, max_s);
+                                return (true, actions);
+                            }
+                        }
+                    }
+                }
                 if let HitOutcome::Hit((sid, max_scroll)) =
                     self.find_scrollable(root_id, self.cursor, None)
                 {
@@ -792,7 +1106,7 @@ impl TessRuntime {
         }
     }
 
-    /// Processes IME composition/commit events for focused `TextInput` controls.
+    /// Processes IME composition/commit events for focused `TextInput`, `TextArea`, or searchable `Select`.
     pub fn on_ime(&mut self, event: ImeEvent, bindings: &Bindings) -> (bool, Vec<ActionEvent>) {
         let mut actions = Vec::new();
         let ImeEvent::Commit(text) = event else {
@@ -800,6 +1114,24 @@ impl TessRuntime {
         };
         if text.is_empty() {
             return (false, actions);
+        }
+        if let Some(sel_id) = self.open_select {
+            if let Some(n) = self.tree.get_mut(sel_id) {
+                if let WidgetKind::Select {
+                    searchable: true,
+                    open: true,
+                    query,
+                    highlighted,
+                    ..
+                } = &mut n.widget
+                {
+                    for ch in text.chars().filter(|c| !c.is_control()) {
+                        query.push(ch);
+                    }
+                    *highlighted = 0;
+                    return (true, actions);
+                }
+            }
         }
         let Some(fid) = self.focused else {
             return (false, actions);
@@ -809,29 +1141,36 @@ impl TessRuntime {
                 self.focused = None;
                 return (false, actions);
             };
-            let WidgetKind::TextInput {
-                value,
-                cursor,
-                select_all,
-                ..
-            } = &mut node.widget
-            else {
-                return (false, actions);
-            };
-            let mut chars: Vec<char> = value.chars().collect();
-            *cursor = (*cursor).min(chars.len());
-            if *select_all {
-                chars.clear();
-                *cursor = 0;
-                *select_all = false;
+            match &mut node.widget {
+                WidgetKind::TextInput {
+                    value,
+                    cursor,
+                    select_all,
+                    ..
+                }
+                | WidgetKind::TextArea {
+                    value,
+                    cursor,
+                    select_all,
+                    ..
+                } => {
+                    let mut chars: Vec<char> = value.chars().collect();
+                    *cursor = (*cursor).min(chars.len());
+                    if *select_all {
+                        chars.clear();
+                        *cursor = 0;
+                        *select_all = false;
+                    }
+                    for ch in text.chars().filter(|c| !c.is_control()) {
+                        chars.insert(*cursor, ch);
+                        *cursor += 1;
+                    }
+                    let next: String = chars.into_iter().collect();
+                    *value = next.clone();
+                    (next, node.on_change.clone(), node.scope)
+                }
+                _ => return (false, actions),
             }
-            for ch in text.chars().filter(|c| !c.is_control()) {
-                chars.insert(*cursor, ch);
-                *cursor += 1;
-            }
-            let next: String = chars.into_iter().collect();
-            *value = next.clone();
-            (next, node.on_change.clone(), node.scope)
         };
         if let Some(expr) = expr {
             self.execute_event_expr(
@@ -845,8 +1184,8 @@ impl TessRuntime {
         (true, actions)
     }
 
-    /// Processes keyboard input: Tab/Shift+Tab focus navigation (with modal focus trap),
-    /// Space/Enter activation on focused controls, and full `TextInput` editing.
+    /// Processes keyboard input: open overlays (`Select`, `ContextMenu`, `Popover`, `Drawer`, `Dialog`),
+    /// Tab/Shift+Tab focus navigation, Space/Enter/Arrow controls, `Stepper`, `TextArea`, and `TextInput`.
     pub fn on_key(
         &mut self,
         key: Key,
@@ -856,6 +1195,33 @@ impl TessRuntime {
         let mut actions = Vec::new();
         if state != KeyState::Pressed {
             return (false, actions);
+        }
+
+        // Priority 1: Keyboard navigation & live search inside open `Select` dropdown
+        if let Some(sel_id) = self.open_select {
+            if self.handle_open_select_key(sel_id, &key, bindings, &mut actions) {
+                return (true, actions);
+            }
+        }
+
+        // Priority 2: Keyboard navigation inside open `ContextMenu`
+        if let Some(root_id) = self.tree.root {
+            if let Some(cm_id) = self.find_open_context_menu(root_id) {
+                if self.handle_open_context_menu_key(cm_id, &key, bindings, &mut actions) {
+                    return (true, actions);
+                }
+            }
+            // Priority 3: Escape closes open Popover, Drawer, or Dialog
+            if key == Key::Escape {
+                if let Some(pop_id) = self.find_open_popover(root_id) {
+                    self.fire_node_close(pop_id, bindings, &mut actions);
+                    return (true, actions);
+                }
+                if let Some(ov_id) = self.find_open_modal_widget(root_id) {
+                    self.fire_node_close(ov_id, bindings, &mut actions);
+                    return (true, actions);
+                }
+            }
         }
 
         // Tab / Shift+Tab focus traversal (trapped inside topmost modal if open)
@@ -882,6 +1248,22 @@ impl TessRuntime {
             }
         }
 
+        // Focused `TextArea` multiline editing
+        if matches!(
+            self.tree.get(fid).map(|n| &n.widget),
+            Some(WidgetKind::TextArea { .. })
+        ) {
+            return self.handle_textarea_key(fid, key, bindings, actions);
+        }
+
+        // Focused `Stepper` keyboard increment/decrement and direct numeric input
+        if matches!(
+            self.tree.get(fid).map(|n| &n.widget),
+            Some(WidgetKind::Stepper { .. })
+        ) {
+            return self.handle_stepper_key(fid, key, bindings, actions);
+        }
+
         // Non-TextInput focused widget keyboard activation (Space / Enter / Arrows / Escape)
         let is_text_input = matches!(
             self.tree.get(fid).map(|n| &n.widget),
@@ -897,40 +1279,41 @@ impl TessRuntime {
                         .is_some();
                     self.focused = None;
                     self.focus_visible = false;
-                    // Allow Escape to bubble up to close an open modal/drawer cleanly.
                     return (!in_modal, actions);
                 }
                 Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown | Key::Home | Key::End => {
                     if let Some(n) = self.tree.get(fid) {
-                        if let WidgetKind::Slider {
-                            value,
-                            min,
-                            max,
-                            step,
-                            ..
-                        } = n.widget
-                        {
-                            let range = (max - min).max(1e-5);
-                            let inc = if step > 0.0 {
-                                step
-                            } else {
-                                range * 0.02
-                            };
-                            let mult = if self.modifiers.shift { 5.0 } else { 1.0 };
-                            let next = match key {
-                                Key::ArrowLeft | Key::ArrowDown => (value - inc * mult).clamp(min, max),
-                                Key::ArrowRight | Key::ArrowUp => (value + inc * mult).clamp(min, max),
-                                Key::Home => min,
-                                Key::End => max,
-                                _ => value,
-                            };
-                            self.fire_node_change(
-                                fid,
-                                UiValue::Number(next as f64),
-                                bindings,
-                                &mut actions,
-                            );
-                            return (true, actions);
+                        match n.widget {
+                            WidgetKind::Slider {
+                                value,
+                                min,
+                                max,
+                                step,
+                                ..
+                            } => {
+                                let range = (max - min).max(1e-5);
+                                let inc = if step > 0.0 { step } else { range * 0.02 };
+                                let mult = if self.modifiers.shift { 5.0 } else { 1.0 };
+                                let next = match key {
+                                    Key::ArrowLeft | Key::ArrowDown => (value - inc * mult).clamp(min, max),
+                                    Key::ArrowRight | Key::ArrowUp => (value + inc * mult).clamp(min, max),
+                                    Key::Home => min,
+                                    Key::End => max,
+                                    _ => value,
+                                };
+                                self.fire_node_change(
+                                    fid,
+                                    UiValue::Number(next as f64),
+                                    bindings,
+                                    &mut actions,
+                                );
+                                return (true, actions);
+                            }
+                            WidgetKind::Select { .. } if key == Key::ArrowDown => {
+                                self.toggle_select(fid);
+                                return (true, actions);
+                            }
+                            _ => {}
                         }
                     }
                     return (false, actions);
@@ -938,6 +1321,10 @@ impl TessRuntime {
                 Key::Space | Key::Enter => {
                     if let Some(n) = self.tree.get(fid) {
                         match &n.widget {
+                            WidgetKind::Select { .. } => {
+                                self.toggle_select(fid);
+                                return (true, actions);
+                            }
                             WidgetKind::Toggle { checked, .. }
                             | WidgetKind::Checkbox { checked, .. } => {
                                 let next = !*checked;
@@ -1197,6 +1584,669 @@ impl TessRuntime {
         }
     }
 
+    fn fire_node_close(
+        &mut self,
+        id: NodeId,
+        bindings: &Bindings,
+        actions: &mut Vec<ActionEvent>,
+    ) {
+        let Some(n) = self.tree.get(id) else {
+            return;
+        };
+        let on_close = n.on_close.clone();
+        let scope = n.scope;
+        if let Some(expr) = on_close {
+            self.execute_event_expr(&expr, scope, bindings, None, actions);
+        }
+    }
+
+    fn close_open_select(&mut self) {
+        if let Some(prev) = self.open_select.take() {
+            if let Some(n) = self.tree.get_mut(prev) {
+                if let WidgetKind::Select { open, query, .. } = &mut n.widget {
+                    *open = false;
+                    query.clear();
+                }
+            }
+        }
+    }
+
+    fn toggle_select(&mut self, id: NodeId) {
+        if self.open_select == Some(id) {
+            self.close_open_select();
+            return;
+        }
+        self.close_open_select();
+        if let Some(n) = self.tree.get_mut(id) {
+            if let WidgetKind::Select {
+                value,
+                options,
+                open,
+                query,
+                highlighted,
+                ..
+            } = &mut n.widget
+            {
+                *open = true;
+                query.clear();
+                *highlighted = options.iter().position(|o| o.value == *value).unwrap_or(0);
+                self.open_select = Some(id);
+            }
+        }
+    }
+
+    fn handle_open_select_click(
+        &mut self,
+        sel_id: NodeId,
+        pos: Point,
+        bindings: &Bindings,
+        actions: &mut Vec<ActionEvent>,
+    ) -> bool {
+        let Some(n) = self.tree.get(sel_id) else {
+            self.open_select = None;
+            return false;
+        };
+        let trigger_rect = n.rect;
+        let WidgetKind::Select {
+            options,
+            searchable,
+            open: true,
+            query,
+            ..
+        } = &n.widget
+        else {
+            self.open_select = None;
+            return false;
+        };
+        let filtered = filter_select_options(options, query);
+        let popup = select_popup_rect(trigger_rect, self.last_viewport, *searchable, filtered.len());
+        if popup.contains(pos) {
+            let list_y = popup.y + 6.0 + if *searchable { 36.0 } else { 0.0 };
+            if pos.y >= list_y && !filtered.is_empty() {
+                let idx = ((pos.y - list_y) / 32.0).floor() as usize;
+                if let Some(&opt_idx) = filtered.get(idx) {
+                    let chosen = options[opt_idx].value.clone();
+                    if let Some(nm) = self.tree.get_mut(sel_id) {
+                        if let WidgetKind::Select {
+                            value,
+                            open,
+                            query,
+                            ..
+                        } = &mut nm.widget
+                        {
+                            *value = chosen.clone();
+                            *open = false;
+                            query.clear();
+                        }
+                    }
+                    self.open_select = None;
+                    self.fire_node_change(sel_id, UiValue::String(chosen), bindings, actions);
+                }
+            }
+            return true;
+        }
+        // Clicking the trigger itself toggles closed cleanly
+        self.close_open_select();
+        trigger_rect.contains(pos)
+    }
+
+    fn handle_open_select_key(
+        &mut self,
+        sel_id: NodeId,
+        key: &Key,
+        bindings: &Bindings,
+        actions: &mut Vec<ActionEvent>,
+    ) -> bool {
+        let Some(n) = self.tree.get_mut(sel_id) else {
+            self.open_select = None;
+            return false;
+        };
+        let WidgetKind::Select {
+            value,
+            options,
+            searchable,
+            open: open @ true,
+            query,
+            highlighted,
+            ..
+        } = &mut n.widget
+        else {
+            self.open_select = None;
+            return false;
+        };
+        let filtered = filter_select_options(options, query);
+        let vis_len = filtered.len().min(7);
+        match key {
+            Key::Escape => {
+                *open = false;
+                query.clear();
+                self.open_select = None;
+                true
+            }
+            Key::ArrowDown => {
+                if vis_len > 0 {
+                    *highlighted = (*highlighted + 1) % vis_len;
+                }
+                true
+            }
+            Key::ArrowUp => {
+                if vis_len > 0 {
+                    *highlighted = (*highlighted + vis_len - 1) % vis_len;
+                }
+                true
+            }
+            Key::Enter => {
+                if let Some(&opt_idx) = filtered.get(*highlighted) {
+                    let chosen = options[opt_idx].value.clone();
+                    *value = chosen.clone();
+                    *open = false;
+                    query.clear();
+                    self.open_select = None;
+                    self.fire_node_change(sel_id, UiValue::String(chosen), bindings, actions);
+                }
+                true
+            }
+            Key::Backspace if *searchable => {
+                query.pop();
+                *highlighted = 0;
+                true
+            }
+            Key::Space if *searchable => {
+                query.push(' ');
+                *highlighted = 0;
+                true
+            }
+            Key::Character(s) if *searchable && !self.modifiers.ctrl && !self.modifiers.alt => {
+                for ch in s.chars().filter(|c| !c.is_control()) {
+                    query.push(ch);
+                }
+                *highlighted = 0;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn find_open_context_menu(&self, id: NodeId) -> Option<NodeId> {
+        let n = self.tree.get(id)?;
+        for &c in n.children.iter().rev() {
+            if let Some(found) = self.find_open_context_menu(c) {
+                return Some(found);
+            }
+        }
+        if matches!(n.widget, WidgetKind::ContextMenu { open: true, .. }) {
+            Some(id)
+        } else {
+            None
+        }
+    }
+
+    fn handle_open_context_menu_click(
+        &mut self,
+        cm_id: NodeId,
+        pos: Point,
+        bindings: &Bindings,
+        actions: &mut Vec<ActionEvent>,
+    ) {
+        let Some(n) = self.tree.get(cm_id) else {
+            return;
+        };
+        let WidgetKind::ContextMenu {
+            items, anchor_pos, ..
+        } = &n.widget
+        else {
+            return;
+        };
+        let anchor = anchor_pos.unwrap_or(Point::new(n.rect.x, n.rect.y));
+        let mr = context_menu_rect(anchor, items, self.last_viewport);
+        let mut selected_val = None;
+        if mr.contains(pos) {
+            let mut y = mr.y + 5.0;
+            for item in items {
+                let row_h = if item.separator { 9.0 } else { 31.0 };
+                if !item.separator && !item.disabled && pos.y >= y && pos.y < y + row_h {
+                    selected_val = Some(item.value.clone());
+                    break;
+                }
+                y += row_h;
+            }
+        }
+        if let Some(val) = selected_val {
+            self.fire_node_change(cm_id, UiValue::String(val), bindings, actions);
+        }
+        self.fire_node_close(cm_id, bindings, actions);
+    }
+
+    fn handle_open_context_menu_key(
+        &mut self,
+        cm_id: NodeId,
+        key: &Key,
+        bindings: &Bindings,
+        actions: &mut Vec<ActionEvent>,
+    ) -> bool {
+        let Some(n) = self.tree.get_mut(cm_id) else {
+            return false;
+        };
+        let WidgetKind::ContextMenu {
+            items, highlighted, ..
+        } = &mut n.widget
+        else {
+            return false;
+        };
+        let selectable: Vec<usize> = items
+            .iter()
+            .enumerate()
+            .filter(|(_, it)| !it.separator && !it.disabled)
+            .map(|(i, _)| i)
+            .collect();
+        match key {
+            Key::Escape => {
+                self.fire_node_close(cm_id, bindings, actions);
+                true
+            }
+            Key::ArrowDown => {
+                if !selectable.is_empty() {
+                    let cur = selectable.iter().position(|&i| i == *highlighted).unwrap_or(0);
+                    *highlighted = selectable[(cur + 1) % selectable.len()];
+                }
+                true
+            }
+            Key::ArrowUp => {
+                if !selectable.is_empty() {
+                    let cur = selectable.iter().position(|&i| i == *highlighted).unwrap_or(0);
+                    *highlighted = selectable[(cur + selectable.len() - 1) % selectable.len()];
+                }
+                true
+            }
+            Key::Enter => {
+                let chosen = items
+                    .get(*highlighted)
+                    .filter(|it| !it.separator && !it.disabled)
+                    .map(|it| it.value.clone());
+                if let Some(val) = chosen {
+                    self.fire_node_change(cm_id, UiValue::String(val), bindings, actions);
+                }
+                self.fire_node_close(cm_id, bindings, actions);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn find_open_popover(&self, id: NodeId) -> Option<NodeId> {
+        let n = self.tree.get(id)?;
+        for &c in n.children.iter().rev() {
+            if let Some(found) = self.find_open_popover(c) {
+                return Some(found);
+            }
+        }
+        if matches!(n.widget, WidgetKind::Popover { open: true, .. }) {
+            Some(id)
+        } else {
+            None
+        }
+    }
+
+    fn popover_card_rect(&self, id: NodeId) -> Rect {
+        let Some(n) = self.tree.get(id) else {
+            return Rect::ZERO;
+        };
+        let w = n.layout.w.unwrap_or(match &n.widget {
+            WidgetKind::Popover { width, .. } => *width,
+            _ => 240.0,
+        });
+        let h = n.layout.h.unwrap_or(n.content_height.max(88.0));
+        let x = (n.rect.x + n.layout.offset.0)
+            .clamp(8.0, (self.last_viewport.width - w - 8.0).max(8.0));
+        let y = (n.rect.y + n.layout.offset.1)
+            .clamp(8.0, (self.last_viewport.height - h - 8.0).max(8.0));
+        Rect::new(x, y, w, h)
+    }
+
+    fn find_open_modal_widget(&self, id: NodeId) -> Option<NodeId> {
+        let n = self.tree.get(id)?;
+        for &c in n.children.iter().rev() {
+            if let Some(found) = self.find_open_modal_widget(c) {
+                return Some(found);
+            }
+        }
+        if matches!(
+            n.widget,
+            WidgetKind::Drawer { open: true, .. } | WidgetKind::Dialog { open: true, .. }
+        ) {
+            Some(id)
+        } else {
+            None
+        }
+    }
+
+    fn modal_widget_rects(&self, id: NodeId) -> Option<(Rect, Rect)> {
+        let n = self.tree.get(id)?;
+        let win_rect = Rect::new(0.0, 0.0, self.last_viewport.width, self.last_viewport.height);
+        let progress = match &n.control_anim {
+            ControlAnim::Overlay { progress, .. } => progress.value.max(0.01),
+            _ => 1.0,
+        };
+        let panel = match &n.widget {
+            WidgetKind::Drawer {
+                side, panel_size, ..
+            } => drawer_panel_rect(win_rect, side, n.layout.w.unwrap_or(*panel_size), progress),
+            WidgetKind::Dialog {
+                panel_w, panel_h, ..
+            } => dialog_panel_rect(
+                win_rect,
+                n.layout.w.unwrap_or(*panel_w),
+                n.layout.h.or(*panel_h).unwrap_or(236.0),
+                progress,
+            ),
+            _ => return None,
+        };
+        let close_r = Rect::new(panel.right() - 44.0, panel.y + 14.0, 30.0, 30.0);
+        Some((panel, close_r))
+    }
+
+    fn find_deepest_context_menu_target(
+        &self,
+        id: NodeId,
+        pos: Point,
+        clip: Option<Rect>,
+    ) -> HitOutcome<NodeId> {
+        let Some(n) = self.tree.get(id) else {
+            return HitOutcome::Miss;
+        };
+        if !n.is_transparent_container() {
+            if let Some(c) = clip {
+                if !c.contains(pos) {
+                    return HitOutcome::Miss;
+                }
+            }
+            if !n.rect.contains(pos) {
+                return HitOutcome::Miss;
+            }
+        }
+        let next_clip = if !n.is_transparent_container() && (n.layout.clip || n.layout.scrollable) {
+            Some(intersect_opt_rect(clip, n.rect))
+        } else {
+            clip
+        };
+        for &c in n.children.iter().rev() {
+            match self.find_deepest_context_menu_target(c, pos, next_clip) {
+                HitOutcome::Hit(h) => return HitOutcome::Hit(h),
+                HitOutcome::Blocked => return HitOutcome::Blocked,
+                HitOutcome::Miss => {}
+            }
+        }
+        if !n.is_transparent_container() && n.on_context_menu.is_some() {
+            return HitOutcome::Hit(id);
+        }
+        HitOutcome::Miss
+    }
+
+    fn handle_textarea_key(
+        &mut self,
+        fid: NodeId,
+        key: Key,
+        bindings: &Bindings,
+        mut actions: Vec<ActionEvent>,
+    ) -> (bool, Vec<ActionEvent>) {
+        let (changed, new_val, expr, scope) = {
+            let Some(node) = self.tree.get_mut(fid) else {
+                self.focused = None;
+                return (false, actions);
+            };
+            let WidgetKind::TextArea {
+                value,
+                cursor,
+                select_all,
+                ..
+            } = &mut node.widget
+            else {
+                return (false, actions);
+            };
+            let mut chars: Vec<char> = value.chars().collect();
+            *cursor = (*cursor).min(chars.len());
+            let mut changed = false;
+
+            match key {
+                Key::Escape => {
+                    self.focused = None;
+                    self.focus_visible = false;
+                    return (true, actions);
+                }
+                Key::Home => {
+                    *select_all = false;
+                    let (line, _) = cursor_to_line_col(value, *cursor);
+                    *cursor = line_col_to_cursor(value, line, 0);
+                    return (true, actions);
+                }
+                Key::End => {
+                    *select_all = false;
+                    let (line, _) = cursor_to_line_col(value, *cursor);
+                    *cursor = line_col_to_cursor(value, line, usize::MAX);
+                    return (true, actions);
+                }
+                Key::ArrowLeft => {
+                    *select_all = false;
+                    if *cursor > 0 {
+                        *cursor -= 1;
+                    }
+                    return (true, actions);
+                }
+                Key::ArrowRight => {
+                    *select_all = false;
+                    if *cursor < chars.len() {
+                        *cursor += 1;
+                    }
+                    return (true, actions);
+                }
+                Key::ArrowUp => {
+                    *select_all = false;
+                    let (line, col) = cursor_to_line_col(value, *cursor);
+                    if line > 0 {
+                        *cursor = line_col_to_cursor(value, line - 1, col);
+                    }
+                    return (true, actions);
+                }
+                Key::ArrowDown => {
+                    *select_all = false;
+                    let (line, col) = cursor_to_line_col(value, *cursor);
+                    *cursor = line_col_to_cursor(value, line + 1, col);
+                    return (true, actions);
+                }
+                Key::Character(ref s) if self.modifiers.ctrl && s.eq_ignore_ascii_case("a") => {
+                    *select_all = true;
+                    *cursor = chars.len();
+                    return (true, actions);
+                }
+                Key::Enter => {
+                    if *select_all {
+                        chars.clear();
+                        *cursor = 0;
+                        *select_all = false;
+                    }
+                    chars.insert(*cursor, '\n');
+                    *cursor += 1;
+                    changed = true;
+                }
+                Key::Backspace => {
+                    if *select_all {
+                        chars.clear();
+                        *cursor = 0;
+                        *select_all = false;
+                        changed = true;
+                    } else if self.modifiers.ctrl && *cursor > 0 {
+                        let mut i = *cursor;
+                        while i > 0 && chars[i - 1].is_whitespace() {
+                            i -= 1;
+                        }
+                        while i > 0 && !chars[i - 1].is_whitespace() {
+                            i -= 1;
+                        }
+                        chars.drain(i..*cursor);
+                        *cursor = i;
+                        changed = true;
+                    } else if *cursor > 0 {
+                        chars.remove(*cursor - 1);
+                        *cursor -= 1;
+                        changed = true;
+                    }
+                }
+                Key::Delete => {
+                    if *select_all {
+                        chars.clear();
+                        *cursor = 0;
+                        *select_all = false;
+                        changed = true;
+                    } else if *cursor < chars.len() {
+                        chars.remove(*cursor);
+                        changed = true;
+                    }
+                }
+                Key::Space => {
+                    if *select_all {
+                        chars.clear();
+                        *cursor = 0;
+                        *select_all = false;
+                    }
+                    chars.insert(*cursor, ' ');
+                    *cursor += 1;
+                    changed = true;
+                }
+                Key::Character(s) if !self.modifiers.ctrl && !self.modifiers.alt => {
+                    let printable: Vec<char> = s.chars().filter(|c| !c.is_control()).collect();
+                    if !printable.is_empty() {
+                        if *select_all {
+                            chars.clear();
+                            *cursor = 0;
+                            *select_all = false;
+                        }
+                        for ch in printable {
+                            chars.insert(*cursor, ch);
+                            *cursor += 1;
+                        }
+                        changed = true;
+                    }
+                }
+                _ => return (false, actions),
+            }
+
+            if changed {
+                let next: String = chars.into_iter().collect();
+                *value = next.clone();
+                (true, next, node.on_change.clone(), node.scope)
+            } else {
+                (false, String::new(), None, node.scope)
+            }
+        };
+        if changed {
+            if let Some(expr) = expr {
+                self.execute_event_expr(
+                    &expr,
+                    scope,
+                    bindings,
+                    Some(UiValue::String(new_val)),
+                    &mut actions,
+                );
+            }
+            return (true, actions);
+        }
+        (false, actions)
+    }
+
+    fn handle_stepper_key(
+        &mut self,
+        fid: NodeId,
+        key: Key,
+        bindings: &Bindings,
+        mut actions: Vec<ActionEvent>,
+    ) -> (bool, Vec<ActionEvent>) {
+        let Some(node) = self.tree.get_mut(fid) else {
+            return (false, actions);
+        };
+        let WidgetKind::Stepper {
+            value,
+            min,
+            max,
+            step,
+            editing_text,
+            ..
+        } = &mut node.widget
+        else {
+            return (false, actions);
+        };
+        let mult = if self.modifiers.shift { 10.0 } else { 1.0 };
+        match key {
+            Key::Escape => {
+                *editing_text = None;
+                self.focused = None;
+                self.focus_visible = false;
+                (true, actions)
+            }
+            Key::ArrowUp | Key::ArrowRight => {
+                *editing_text = None;
+                let next = (*value + *step * mult).clamp(*min, *max);
+                *value = next;
+                self.fire_node_change(fid, UiValue::Number(next as f64), bindings, &mut actions);
+                (true, actions)
+            }
+            Key::ArrowDown | Key::ArrowLeft => {
+                *editing_text = None;
+                let next = (*value - *step * mult).clamp(*min, *max);
+                *value = next;
+                self.fire_node_change(fid, UiValue::Number(next as f64), bindings, &mut actions);
+                (true, actions)
+            }
+            Key::Home => {
+                *editing_text = None;
+                let next = *min;
+                *value = next;
+                self.fire_node_change(fid, UiValue::Number(next as f64), bindings, &mut actions);
+                (true, actions)
+            }
+            Key::End => {
+                *editing_text = None;
+                let next = *max;
+                *value = next;
+                self.fire_node_change(fid, UiValue::Number(next as f64), bindings, &mut actions);
+                (true, actions)
+            }
+            Key::Enter => {
+                if let Some(txt) = editing_text.take() {
+                    if let Ok(parsed) = txt.trim().parse::<f32>() {
+                        let next = parsed.clamp(*min, *max);
+                        *value = next;
+                        self.fire_node_change(
+                            fid,
+                            UiValue::Number(next as f64),
+                            bindings,
+                            &mut actions,
+                        );
+                    }
+                }
+                (true, actions)
+            }
+            Key::Backspace => {
+                let buf = editing_text
+                    .get_or_insert_with(|| format_stepper_value(*value, *step, None));
+                buf.pop();
+                (true, actions)
+            }
+            Key::Character(s) if !self.modifiers.ctrl && !self.modifiers.alt => {
+                let valid: String = s
+                    .chars()
+                    .filter(|c| c.is_ascii_digit() || *c == '.' || *c == '-')
+                    .collect();
+                if valid.is_empty() {
+                    return (false, actions);
+                }
+                let buf = editing_text.get_or_insert_with(String::new);
+                buf.push_str(&valid);
+                (true, actions)
+            }
+            _ => (false, actions),
+        }
+    }
+
     fn emit_slider_value(
         &mut self,
         id: NodeId,
@@ -1323,7 +2373,7 @@ impl TessRuntime {
     }
 
     fn layout_node(&mut self, id: NodeId, bounds: Rect, measurer: &dyn TextMeasurer) {
-        let (widget_disc, pad_x, pad_y, gap, align, cols, row_h, scrollable, scroll_y) = {
+        let (widget_disc, pad_x, pad_y, gap, align, cols, row_h, scrollable, scroll_y, effective_bounds) = {
             let Some(n) = self.tree.get_mut(id) else {
                 return;
             };
@@ -1331,6 +2381,88 @@ impl TessRuntime {
             let scroll_y = match &n.control_anim {
                 ControlAnim::Scroll { scroll_y } => scroll_y.value,
                 _ => 0.0,
+            };
+            let win_rect = Rect::new(0.0, 0.0, self.last_viewport.width, self.last_viewport.height);
+            let effective_bounds = match &n.widget {
+                WidgetKind::Drawer {
+                    open,
+                    side,
+                    panel_size,
+                    title,
+                } => {
+                    let progress = match &n.control_anim {
+                        ControlAnim::Overlay { progress, init } => {
+                            if !*init && *open {
+                                1.0
+                            } else {
+                                progress.value
+                            }
+                        }
+                        _ => 1.0,
+                    };
+                    let panel = drawer_panel_rect(
+                        win_rect,
+                        side,
+                        n.layout.w.unwrap_or(*panel_size),
+                        progress.max(0.01),
+                    );
+                    let header_h = if title.is_some() { 50.0 } else { 12.0 };
+                    Rect::new(
+                        panel.x,
+                        panel.y + header_h,
+                        panel.width,
+                        (panel.height - header_h).max(0.0),
+                    )
+                }
+                WidgetKind::Dialog {
+                    open,
+                    panel_w,
+                    panel_h,
+                    title,
+                } => {
+                    let progress = match &n.control_anim {
+                        ControlAnim::Overlay { progress, init } => {
+                            if !*init && *open {
+                                1.0
+                            } else {
+                                progress.value
+                            }
+                        }
+                        _ => 1.0,
+                    };
+                    let panel = dialog_panel_rect(
+                        win_rect,
+                        n.layout.w.unwrap_or(*panel_w),
+                        n.layout.h.or(*panel_h).unwrap_or(236.0),
+                        progress.max(0.01),
+                    );
+                    let header_h = if title.is_some() { 46.0 } else { 8.0 };
+                    Rect::new(
+                        panel.x,
+                        panel.y + header_h,
+                        panel.width,
+                        (panel.height - header_h).max(0.0),
+                    )
+                }
+                WidgetKind::Popover { width, .. } => {
+                    let pw = n.layout.w.unwrap_or(*width);
+                    let ph = n.layout.h.unwrap_or(220.0);
+                    let x = (bounds.x + n.layout.offset.0)
+                        .clamp(8.0, (self.last_viewport.width - pw - 8.0).max(8.0));
+                    let y = (bounds.y + n.layout.offset.1)
+                        .clamp(8.0, (self.last_viewport.height - ph - 8.0).max(8.0));
+                    Rect::new(x, y, pw, ph)
+                }
+                WidgetKind::Callout { description, .. } => {
+                    let top_off = if description.is_some() { 54.0 } else { 36.0 };
+                    Rect::new(
+                        bounds.x + 32.0,
+                        bounds.y + top_off,
+                        (bounds.width - 48.0).max(20.0),
+                        (bounds.height - top_off).max(0.0),
+                    )
+                }
+                _ => bounds,
             };
             (
                 layout_mode_of(&n.widget),
@@ -1342,15 +2474,16 @@ impl TessRuntime {
                 n.layout.row_h,
                 n.layout.scrollable,
                 scroll_y,
+                effective_bounds,
             )
         };
 
         let right_scroll_pad = if scrollable { 10.0 } else { 0.0 };
         let inner = Rect::new(
-            bounds.x + pad_x,
-            bounds.y + pad_y,
-            (bounds.width - pad_x * 2.0 - right_scroll_pad).max(0.0),
-            (bounds.height - pad_y * 2.0).max(0.0),
+            effective_bounds.x + pad_x,
+            effective_bounds.y + pad_y,
+            (effective_bounds.width - pad_x * 2.0 - right_scroll_pad).max(0.0),
+            (effective_bounds.height - pad_y * 2.0).max(0.0),
         );
 
         let vis_children = self.tree.visual_children(id);
@@ -1571,6 +2704,39 @@ impl TessRuntime {
             WidgetKind::Custom { widget, .. } => {
                 widget.measure(BoxConstraints::UNBOUNDED, measurer).width
             }
+            WidgetKind::Kbd { keys } => {
+                let tw = measurer.measure_width(FontKind::Mono, keys, n.style.font_size);
+                tw.ceil() + n.layout.pad_x * 2.0 + 4.0
+            }
+            WidgetKind::Chip {
+                label,
+                icon,
+                dot,
+                removable,
+            } => {
+                let tw = measurer.measure_width(n.style.font_kind, label, n.style.font_size);
+                let lead = if icon.is_some() {
+                    16.0
+                } else if *dot {
+                    10.0
+                } else {
+                    0.0
+                };
+                let trail = if *removable { 18.0 } else { 0.0 };
+                tw.ceil() + n.layout.pad_x * 2.0 + lead + trail + 4.0
+            }
+            WidgetKind::Spinner { label, .. } => {
+                if let Some(lbl) = label {
+                    measurer
+                        .measure_width(n.style.font_kind, lbl, n.style.font_size)
+                        .ceil()
+                        + 34.0
+                } else {
+                    24.0
+                }
+            }
+            WidgetKind::Stepper { .. } => 136.0,
+            WidgetKind::Select { .. } => 210.0,
             WidgetKind::IconButton { .. } => 32.0,
             WidgetKind::Icon { .. } => 20.0,
             WidgetKind::Divider => 1.0,
@@ -1633,6 +2799,36 @@ impl TessRuntime {
             }
             WidgetKind::Progress { .. } => 30.0,
             WidgetKind::TextInput { .. } => 34.0,
+            WidgetKind::Kbd { .. } => 22.0,
+            WidgetKind::Chip { .. } => 26.0,
+            WidgetKind::Spinner { .. } => 24.0,
+            WidgetKind::Skeleton => 14.0,
+            WidgetKind::Stepper { label, .. } => if label.is_some() { 54.0 } else { 34.0 },
+            WidgetKind::TextArea { .. } => 104.0,
+            WidgetKind::Select { .. } => 36.0,
+            WidgetKind::Callout { description, .. } => {
+                let desc_w = (avail_w - 64.0).max(80.0);
+                let desc_h = description
+                    .as_deref()
+                    .map(|d| {
+                        measurer
+                            .measure_text(FontKind::Regular, d, (n.style.font_size - 1.0).max(11.0), Some(desc_w))
+                            .size
+                            .height
+                            + 6.0
+                    })
+                    .unwrap_or(0.0);
+                let kids = self.tree.visual_children(id);
+                let kids_h: f32 = if kids.is_empty() {
+                    0.0
+                } else {
+                    kids.iter()
+                        .map(|&c| self.estimate_height(c, desc_w, measurer))
+                        .sum::<f32>()
+                        + 8.0
+                };
+                (44.0 + desc_h + kids_h).max(52.0)
+            }
             WidgetKind::Divider => 1.0,
             WidgetKind::Grid => {
                 let kids = self.tree.visual_children(id);
@@ -1755,7 +2951,12 @@ impl TessRuntime {
 
                 let show_focus = is_focus
                     && (self.focus_visible
-                        || matches!(n.widget, WidgetKind::TextInput { .. }));
+                        || matches!(
+                            n.widget,
+                            WidgetKind::TextInput { .. }
+                                | WidgetKind::TextArea { .. }
+                                | WidgetKind::Stepper { .. }
+                        ));
                 anim.focus_t.set_target(if show_focus { 1.0 } else { 0.0 });
                 moving |= anim.focus_t.step(dt);
 
@@ -1776,8 +2977,43 @@ impl TessRuntime {
             }
 
             match &mut n.widget {
-                WidgetKind::Button { loading: true, .. } => {
+                WidgetKind::Button { loading: true, .. }
+                | WidgetKind::Spinner { .. }
+                | WidgetKind::Skeleton => {
                     moving = true;
+                }
+                WidgetKind::Select { open, .. }
+                | WidgetKind::Popover { open, .. }
+                | WidgetKind::ContextMenu { open, .. }
+                | WidgetKind::Drawer { open, .. }
+                | WidgetKind::Dialog { open, .. } => {
+                    let target = if *open { 1.0 } else { 0.0 };
+                    if let ControlAnim::Overlay { progress, init } = &mut n.control_anim {
+                        if !*init {
+                            progress.snap(target);
+                            *init = true;
+                            if target > 0.5
+                                && matches!(
+                                    n.widget,
+                                    WidgetKind::Drawer { .. } | WidgetKind::Dialog { .. }
+                                )
+                            {
+                                self.layout_dirty = true;
+                            }
+                        } else {
+                            progress.set_target(target);
+                            let moved = progress.step(dt);
+                            if moved {
+                                moving = true;
+                                if matches!(
+                                    n.widget,
+                                    WidgetKind::Drawer { .. } | WidgetKind::Dialog { .. }
+                                ) {
+                                    self.layout_dirty = true;
+                                }
+                            }
+                        }
+                    }
                 }
                 WidgetKind::Slider { value, min, max, .. }
                 | WidgetKind::Progress { value, min, max, .. } => {
@@ -1852,10 +3088,19 @@ impl TessRuntime {
         id: NodeId,
         cursor: Point,
         clip: Option<Rect>,
-    ) -> HitOutcome<(NodeId, Option<String>, Rect)> {
+    ) -> HitOutcome<(NodeId, Option<String>, Option<String>, Rect)> {
         let Some(n) = self.tree.get(id) else {
             return HitOutcome::Miss;
         };
+        if matches!(
+            n.widget,
+            WidgetKind::Popover { open: false, .. }
+                | WidgetKind::ContextMenu { open: false, .. }
+                | WidgetKind::Drawer { open: false, .. }
+                | WidgetKind::Dialog { open: false, .. }
+        ) {
+            return HitOutcome::Miss;
+        }
         if !n.is_transparent_container() {
             if let Some(c) = clip {
                 if !c.contains(cursor) {
@@ -1882,7 +3127,12 @@ impl TessRuntime {
 
         if !n.is_transparent_container() {
             if n.is_interactive() || n.style.tooltip.is_some() || n.style.disabled {
-                return HitOutcome::Hit((id, n.style.tooltip.clone(), n.rect));
+                return HitOutcome::Hit((
+                    id,
+                    n.style.tooltip.clone(),
+                    n.style.shortcut.clone(),
+                    n.rect,
+                ));
             }
             if node_blocks_pointer(n) {
                 return HitOutcome::Blocked;
@@ -1900,6 +3150,15 @@ impl TessRuntime {
         let Some(n) = self.tree.get(id) else {
             return HitOutcome::Miss;
         };
+        if matches!(
+            n.widget,
+            WidgetKind::Popover { open: false, .. }
+                | WidgetKind::ContextMenu { open: false, .. }
+                | WidgetKind::Drawer { open: false, .. }
+                | WidgetKind::Dialog { open: false, .. }
+        ) {
+            return HitOutcome::Miss;
+        }
         if !n.is_transparent_container() {
             if let Some(c) = clip {
                 if !c.contains(pos) {
@@ -1990,6 +3249,8 @@ impl TessRuntime {
     {
         if let Some(root_id) = self.tree.root {
             self.render_node(root_id, Point::ZERO, 1.0, painter, shaders, &mut viewport_painter);
+            // Unclipped top-level overlay pass: Popover, Drawer, Dialog, ContextMenu, open Select
+            self.render_overlays(root_id, painter, shaders, &mut viewport_painter);
         }
 
         if let Some(err) = &self.parse_error {
@@ -2009,54 +3270,315 @@ impl TessRuntime {
             );
         }
 
-        // Smart floating tooltip
-        if let Some((tip, anchor_rect)) = &self.tooltip_text {
+        // Smart floating tooltip with optional inline `kbd` shortcut badge
+        if let Some((tip, shortcut, anchor_rect)) = &self.tooltip_text {
             let alpha = self.tooltip_alpha.value.clamp(0.0, 1.0);
             if alpha > 0.02 {
-                let win_w = self
+                let (win_w, win_h) = self
                     .tree
                     .root
                     .and_then(|r| self.tree.get(r))
-                    .map(|r| r.rect.width)
-                    .unwrap_or(1000.0);
-                let tw = painter.measure_text(tip, 11.5, FontKind::Regular) + 20.0;
-                let th = 26.0;
+                    .map(|r| (r.rect.width, r.rect.height))
+                    .unwrap_or((1000.0, 700.0));
+                let tip_w = painter.measure_text(tip, 11.5, FontKind::Regular);
+                let sc_w = shortcut
+                    .as_deref()
+                    .map(|s| painter.measure_text(s, 9.8, FontKind::Mono) + 18.0)
+                    .unwrap_or(0.0);
+                let tw = tip_w + sc_w + 20.0;
+                let th = 27.0;
                 let (tx, ty) = if anchor_rect.y < 58.0 {
                     (
                         (anchor_rect.center().x - tw * 0.5).clamp(8.0, (win_w - tw - 8.0).max(8.0)),
-                        anchor_rect.bottom() + 6.0 + self.tooltip_slide.value,
+                        (anchor_rect.bottom() + 6.0 + self.tooltip_slide.value)
+                            .clamp(8.0, (win_h - th - 8.0).max(8.0)),
                     )
                 } else if anchor_rect.right() + tw + 14.0 > win_w {
                     (
                         (anchor_rect.x - tw - 8.0).max(8.0),
-                        anchor_rect.center().y - th * 0.5 + self.tooltip_slide.value,
+                        (anchor_rect.center().y - th * 0.5 + self.tooltip_slide.value)
+                            .clamp(8.0, (win_h - th - 8.0).max(8.0)),
                     )
                 } else {
                     (
                         anchor_rect.right() + 8.0,
-                        anchor_rect.center().y - th * 0.5 + self.tooltip_slide.value,
+                        (anchor_rect.center().y - th * 0.5 + self.tooltip_slide.value)
+                            .clamp(8.0, (win_h - th - 8.0).max(8.0)),
                     )
                 };
                 let tr = Rect::new(tx, ty, tw, th);
+                let sh_alpha = if self.active_theme.is_dark { 0.30 } else { 0.14 };
                 painter.shadow(
                     tr,
-                    7.0,
-                    Shadow::elevation(14.0, 4.0, Color::BLACK.with_alpha(0.28 * alpha)),
+                    8.0,
+                    Shadow::elevation(14.0, 4.0, Color::BLACK.with_alpha(sh_alpha * alpha)),
                 );
                 painter
                     .quad(tr)
-                    .fill(self.tooltip_bg.with_alpha(0.97 * alpha))
+                    .fill(self.tooltip_bg.with_alpha(0.98 * alpha))
                     .border(1.0, self.tooltip_border.mul_alpha(alpha))
-                    .radius(7.0)
+                    .radius(8.0)
                     .draw();
-                painter.text_centered(
-                    tip,
-                    tr,
-                    11.5,
-                    self.tooltip_fg.with_alpha(alpha),
-                    FontKind::Regular,
-                );
+                if let Some(sc) = shortcut {
+                    painter.text_left_center(
+                        tip,
+                        Rect::new(tr.x + 10.0, tr.y, tip_w + 4.0, tr.height),
+                        11.5,
+                        self.tooltip_fg.with_alpha(alpha),
+                        FontKind::Regular,
+                    );
+                    let kbd_w = sc_w - 6.0;
+                    let kbd_r = Rect::new(tr.right() - kbd_w - 6.0, tr.center().y - 8.5, kbd_w, 17.0);
+                    draw_kbd_pill(
+                        painter,
+                        kbd_r,
+                        sc,
+                        9.8,
+                        self.active_theme.palette.bg_base,
+                        self.active_theme.palette.border_strong,
+                        self.active_theme.palette.text_secondary,
+                        alpha,
+                    );
+                } else {
+                    painter.text_centered(
+                        tip,
+                        tr,
+                        11.5,
+                        self.tooltip_fg.with_alpha(alpha),
+                        FontKind::Regular,
+                    );
+                }
             }
+        }
+    }
+
+    fn render_overlays<F>(
+        &self,
+        id: NodeId,
+        painter: &mut Painter<'_>,
+        shaders: &HashMap<String, ShaderId>,
+        viewport_painter: &mut F,
+    ) where
+        F: FnMut(&str, Rect, &mut Painter<'_>),
+    {
+        let Some(node) = self.tree.get(id) else {
+            return;
+        };
+        let p = &self.active_theme.palette;
+        let is_dark = self.active_theme.is_dark;
+        let win_rect = Rect::new(0.0, 0.0, self.last_viewport.width, self.last_viewport.height);
+
+        match &node.widget {
+            WidgetKind::Popover { open, .. } => {
+                let prog = match &node.control_anim {
+                    ControlAnim::Overlay { progress, .. } => progress.value,
+                    _ => if *open { 1.0 } else { 0.0 },
+                };
+                if prog > 0.02 {
+                    let card = self.popover_card_rect(id).translate(0.0, (1.0 - prog) * 6.0);
+                    painter.shadow(
+                        card,
+                        node.style.radius,
+                        Shadow::elevation(
+                            22.0,
+                            6.0,
+                            Color::BLACK.with_alpha((if is_dark { 0.36 } else { 0.14 }) * prog),
+                        ),
+                    );
+                    painter
+                        .quad(card)
+                        .fill(node.style.bg.mul_alpha(prog))
+                        .border(1.0, node.style.border_color.mul_alpha(prog))
+                        .radius(node.style.radius)
+                        .draw();
+                    painter.push_clip(card.inset(1.0));
+                    for &cid in &node.children {
+                        self.render_node(
+                            cid,
+                            Point::new(0.0, (1.0 - prog) * 6.0),
+                            prog,
+                            painter,
+                            shaders,
+                            viewport_painter,
+                        );
+                    }
+                    painter.pop_clip();
+                }
+                return;
+            }
+            WidgetKind::Drawer {
+                open,
+                side,
+                title,
+                panel_size,
+            } => {
+                let prog = match &node.control_anim {
+                    ControlAnim::Overlay { progress, .. } => progress.value,
+                    _ => if *open { 1.0 } else { 0.0 },
+                };
+                if prog > 0.02 {
+                    let scrim_a = (if is_dark { 0.56 } else { 0.28 }) * prog;
+                    painter.fill_rounded(win_rect, 0.0, Color::hex(0x0F1220).with_alpha(scrim_a));
+                    let panel = drawer_panel_rect(
+                        win_rect,
+                        side,
+                        node.layout.w.unwrap_or(*panel_size),
+                        prog,
+                    );
+                    painter.shadow(
+                        panel,
+                        0.0,
+                        Shadow::elevation(
+                            32.0,
+                            0.0,
+                            Color::BLACK.with_alpha((if is_dark { 0.42 } else { 0.16 }) * prog),
+                        ),
+                    );
+                    painter
+                        .quad(panel)
+                        .fill(node.style.bg.mul_alpha(prog))
+                        .border(1.0, node.style.border_color.mul_alpha(prog))
+                        .draw();
+                    if let Some(t) = title {
+                        painter.text_left_center(
+                            t,
+                            Rect::new(panel.x + 22.0, panel.y + 12.0, (panel.width - 72.0).max(40.0), 30.0),
+                            15.5,
+                            p.text_primary.mul_alpha(prog),
+                            FontKind::Bold,
+                        );
+                        painter.fill_rounded(
+                            Rect::new(panel.x, panel.y + 50.0, panel.width, 1.0),
+                            0.0,
+                            p.border_subtle.mul_alpha(prog),
+                        );
+                    }
+                    let close_r = Rect::new(panel.right() - 44.0, panel.y + 14.0, 28.0, 28.0);
+                    painter.fill_rounded(close_r, 14.0, p.bg_hover.with_alpha(0.65 * prog));
+                    draw_named_icon(painter, "close", close_r.center(), p.text_secondary.mul_alpha(prog));
+                    painter.push_clip(panel);
+                    for &cid in &node.children {
+                        self.render_node(cid, Point::ZERO, prog, painter, shaders, viewport_painter);
+                    }
+                    painter.pop_clip();
+                }
+                return;
+            }
+            WidgetKind::Dialog {
+                open,
+                title,
+                panel_w,
+                panel_h,
+            } => {
+                let prog = match &node.control_anim {
+                    ControlAnim::Overlay { progress, .. } => progress.value,
+                    _ => if *open { 1.0 } else { 0.0 },
+                };
+                if prog > 0.02 {
+                    let scrim_a = (if is_dark { 0.58 } else { 0.30 }) * prog;
+                    painter.fill_rounded(win_rect, 0.0, Color::hex(0x0F1220).with_alpha(scrim_a));
+                    let panel = dialog_panel_rect(
+                        win_rect,
+                        node.layout.w.unwrap_or(*panel_w),
+                        node.layout.h.or(*panel_h).unwrap_or(236.0),
+                        prog,
+                    );
+                    painter.shadow(
+                        panel,
+                        node.style.radius,
+                        Shadow::elevation(
+                            36.0,
+                            10.0,
+                            Color::BLACK.with_alpha((if is_dark { 0.44 } else { 0.18 }) * prog),
+                        ),
+                    );
+                    painter
+                        .quad(panel)
+                        .fill(node.style.bg.mul_alpha(prog))
+                        .border(1.0, node.style.border_color.mul_alpha(prog))
+                        .radius(node.style.radius)
+                        .draw();
+                    if let Some(t) = title {
+                        painter.text_left_center(
+                            t,
+                            Rect::new(panel.x + 24.0, panel.y + 14.0, (panel.width - 76.0).max(40.0), 28.0),
+                            16.0,
+                            p.text_primary.mul_alpha(prog),
+                            FontKind::Bold,
+                        );
+                    }
+                    let close_r = Rect::new(panel.right() - 42.0, panel.y + 14.0, 28.0, 28.0);
+                    painter.fill_rounded(close_r, 14.0, p.bg_hover.with_alpha(0.65 * prog));
+                    draw_named_icon(painter, "close", close_r.center(), p.text_secondary.mul_alpha(prog));
+                    painter.push_clip(panel);
+                    for &cid in &node.children {
+                        self.render_node(cid, Point::ZERO, prog, painter, shaders, viewport_painter);
+                    }
+                    painter.pop_clip();
+                }
+                return;
+            }
+            WidgetKind::ContextMenu {
+                open,
+                items,
+                anchor_pos,
+                highlighted,
+            } => {
+                let prog = match &node.control_anim {
+                    ControlAnim::Overlay { progress, .. } => progress.value,
+                    _ => if *open { 1.0 } else { 0.0 },
+                };
+                if prog > 0.02 {
+                    let anchor = anchor_pos.unwrap_or(Point::new(node.rect.x, node.rect.y));
+                    let mr = context_menu_rect(anchor, items, self.last_viewport);
+                    draw_context_menu_popup(
+                        painter,
+                        mr,
+                        items,
+                        *highlighted,
+                        prog,
+                        &self.active_theme,
+                    );
+                }
+                return;
+            }
+            WidgetKind::Select {
+                value,
+                options,
+                searchable,
+                open,
+                query,
+                highlighted,
+                ..
+            } => {
+                let prog = match &node.control_anim {
+                    ControlAnim::Overlay { progress, .. } => progress.value,
+                    _ => if *open { 1.0 } else { 0.0 },
+                };
+                if prog > 0.02 {
+                    let filtered = filter_select_options(options, query);
+                    let popup =
+                        select_popup_rect(node.rect, self.last_viewport, *searchable, filtered.len());
+                    draw_select_popup(
+                        painter,
+                        popup,
+                        value,
+                        options,
+                        &filtered,
+                        *searchable,
+                        query,
+                        *highlighted,
+                        prog,
+                        self.clock,
+                        &self.active_theme,
+                    );
+                }
+            }
+            _ => {}
+        }
+
+        for &cid in &node.children {
+            self.render_overlays(cid, painter, shaders, viewport_painter);
         }
     }
 
@@ -2080,7 +3602,14 @@ impl TessRuntime {
             }
             return;
         }
-        if matches!(node.widget, WidgetKind::Spacer) {
+        if matches!(
+            node.widget,
+            WidgetKind::Spacer
+                | WidgetKind::Popover { .. }
+                | WidgetKind::ContextMenu { .. }
+                | WidgetKind::Drawer { .. }
+                | WidgetKind::Dialog { .. }
+        ) {
             return;
         }
 
@@ -2174,6 +3703,13 @@ impl TessRuntime {
                 | WidgetKind::Progress { .. }
                 | WidgetKind::RingProgress { .. }
                 | WidgetKind::TextInput { .. }
+                | WidgetKind::TextArea { .. }
+                | WidgetKind::Stepper { .. }
+                | WidgetKind::Select { .. }
+                | WidgetKind::Kbd { .. }
+                | WidgetKind::Callout { .. }
+                | WidgetKind::Spinner { .. }
+                | WidgetKind::Skeleton
         );
         if !skip_bg && (bg.a > 0.002 || (node.style.border_width > 0.0 && border_col.a > 0.002)) {
             let mut q = painter.quad(rect);
@@ -2276,8 +3812,15 @@ impl TessRuntime {
             .map(|a| a.focus_t.value.clamp(0.0, 1.0))
             .unwrap_or(0.0);
 
-        // Keyboard focus ring (`:focus-visible`) for non-TextInput focusable widgets
-        if focus_t > 0.04 && !matches!(node.widget, WidgetKind::TextInput { .. }) {
+        // Keyboard focus ring (`:focus-visible`) for non-TextInput/TextArea focusable widgets
+        if focus_t > 0.04
+            && !matches!(
+                node.widget,
+                WidgetKind::TextInput { .. }
+                    | WidgetKind::TextArea { .. }
+                    | WidgetKind::Stepper { .. }
+            )
+        {
             painter.fill_rounded(
                 rect.inflate(3.5),
                 node.style.radius.top_left + 3.5,
@@ -2982,6 +4525,318 @@ impl TessRuntime {
                 }
                 painter.pop_clip();
             }
+            WidgetKind::Kbd { keys } => {
+                draw_kbd_pill(
+                    painter,
+                    rect,
+                    keys,
+                    node.style.font_size,
+                    bg,
+                    border_col,
+                    fg,
+                    node_alpha,
+                );
+            }
+            WidgetKind::Chip {
+                label,
+                icon,
+                dot,
+                removable,
+            } => {
+                let mut x = rect.x + node.layout.pad_x;
+                if let Some(ic) = icon {
+                    draw_named_icon(painter, ic, Point::new(x + 5.5, rect.center().y), fg);
+                    x += 16.0;
+                } else if *dot {
+                    painter.fill_rounded(
+                        Rect::new(x, rect.center().y - 2.6, 5.2, 5.2),
+                        2.6,
+                        fg,
+                    );
+                    x += 10.0;
+                }
+                let trail = if *removable { 20.0 } else { node.layout.pad_x };
+                painter.text_left_center(
+                    label,
+                    Rect::new(x, rect.y, (rect.right() - x - trail).max(12.0), rect.height),
+                    node.style.font_size,
+                    fg,
+                    node.style.font_kind,
+                );
+                if *removable {
+                    let cc = Point::new(rect.right() - 12.0, rect.center().y);
+                    painter.fill_rounded(
+                        Rect::new(cc.x - 7.0, cc.y - 7.0, 14.0, 14.0),
+                        7.0,
+                        fg.with_alpha(0.12),
+                    );
+                    draw_named_icon(painter, "clear", cc, fg.with_alpha(0.75));
+                }
+            }
+            WidgetKind::Callout {
+                title,
+                description,
+                variant,
+                icon,
+                dismissible,
+            } => {
+                draw_callout(
+                    painter,
+                    rect,
+                    title,
+                    description.as_deref(),
+                    variant,
+                    icon.as_deref(),
+                    *dismissible,
+                    &self.active_theme,
+                    node_alpha,
+                    node.style.font_size,
+                );
+            }
+            WidgetKind::Spinner { label, thickness } => {
+                draw_spinner_widget(
+                    painter,
+                    rect,
+                    label.as_deref(),
+                    *thickness,
+                    self.clock,
+                    fg,
+                    p.text_secondary.mul_alpha(node_alpha),
+                    node.style.font_size,
+                );
+            }
+            WidgetKind::Skeleton => {
+                draw_skeleton_widget(
+                    painter,
+                    rect,
+                    node.style.radius,
+                    bg,
+                    &self.active_theme,
+                    self.clock,
+                    node_alpha,
+                );
+            }
+            WidgetKind::Stepper {
+                label,
+                value,
+                min,
+                max,
+                step,
+                suffix,
+                editing_text,
+            } => {
+                if let Some(lbl) = label {
+                    painter.text(
+                        lbl,
+                        Point::new(rect.x, rect.y),
+                        11.5,
+                        p.text_secondary.mul_alpha(node_alpha),
+                    );
+                }
+                let (control, minus_r, val_r, plus_r) = stepper_rects(rect, label.is_some());
+                let accent = if node.style.border_color.a > 0.05 {
+                    node.style.border_color
+                } else {
+                    p.accent
+                };
+                if focus_t > 0.02 {
+                    painter.fill_rounded(
+                        control.inflate(3.0),
+                        node.style.radius.top_left + 3.0,
+                        accent.with_alpha(0.16 * focus_t),
+                    );
+                }
+                let bcol = p.border_strong.lerp(accent, focus_t);
+                painter
+                    .quad(control)
+                    .fill(bg)
+                    .border(1.1, bcol)
+                    .radius(node.style.radius)
+                    .draw();
+
+                // Left `-` & right `+` button backgrounds on hover
+                let at_min = *value <= *min + 1e-5;
+                let at_max = *value >= *max - 1e-5;
+                if minus_r.contains(self.cursor) && !at_min {
+                    painter.fill_rounded(minus_r.inset(2.0), 6.0, p.bg_hover);
+                }
+                if plus_r.contains(self.cursor) && !at_max {
+                    painter.fill_rounded(plus_r.inset(2.0), 6.0, p.bg_hover);
+                }
+                painter.line(
+                    Point::new(minus_r.right(), control.y + 5.0),
+                    Point::new(minus_r.right(), control.bottom() - 5.0),
+                    1.0,
+                    p.border_subtle,
+                );
+                painter.line(
+                    Point::new(plus_r.x, control.y + 5.0),
+                    Point::new(plus_r.x, control.bottom() - 5.0),
+                    1.0,
+                    p.border_subtle,
+                );
+                draw_named_icon(
+                    painter,
+                    "minus",
+                    minus_r.center(),
+                    fg.with_alpha(if at_min { 0.30 } else { 0.85 }),
+                );
+                draw_named_icon(
+                    painter,
+                    "plus",
+                    plus_r.center(),
+                    fg.with_alpha(if at_max { 0.30 } else { 0.85 }),
+                );
+                let display = editing_text
+                    .clone()
+                    .unwrap_or_else(|| format_stepper_value(*value, *step, suffix.as_deref()));
+                painter.text_centered(&display, val_r, node.style.font_size, fg, FontKind::Mono);
+            }
+            WidgetKind::TextArea {
+                value,
+                placeholder,
+                cursor,
+                select_all,
+                scroll_y,
+            } => {
+                let accent = if node.style.border_color.a > 0.05 {
+                    node.style.border_color
+                } else {
+                    p.accent
+                };
+                if focus_t > 0.02 {
+                    painter.fill_rounded(
+                        rect.inflate(3.0),
+                        node.style.radius.top_left + 3.0,
+                        accent.with_alpha(0.18 * focus_t),
+                    );
+                }
+                let idle_border = p.border_strong.lerp(accent, focus_t);
+                painter
+                    .quad(rect)
+                    .fill(bg)
+                    .border(1.2, idle_border)
+                    .radius(node.style.radius)
+                    .draw();
+
+                let inner = Rect::new(
+                    rect.x + node.layout.pad_x,
+                    rect.y + node.layout.pad_y,
+                    (rect.width - node.layout.pad_x * 2.0).max(8.0),
+                    (rect.height - node.layout.pad_y * 2.0).max(8.0),
+                );
+                painter.push_clip(inner);
+                let line_h = (node.style.font_size * 1.44).round().max(16.0);
+                if value.is_empty() {
+                    if !placeholder.is_empty() {
+                        painter.text_styled(
+                            placeholder,
+                            Point::new(inner.x, inner.y),
+                            node.style.font_size,
+                            fg.with_alpha(0.42),
+                            node.style.font_kind,
+                        );
+                    }
+                } else {
+                    for (li, line) in value.split('\n').enumerate() {
+                        let y = inner.y + li as f32 * line_h - *scroll_y;
+                        if y + line_h < inner.y - 2.0 || y > inner.bottom() + 2.0 {
+                            continue;
+                        }
+                        if *select_all && self.focused == Some(id) && !line.is_empty() {
+                            let lw = painter
+                                .measure_text(line, node.style.font_size, node.style.font_kind)
+                                .min(inner.width);
+                            painter.fill_rounded(
+                                Rect::new(inner.x, y, lw + 3.0, line_h - 2.0),
+                                3.0,
+                                accent.with_alpha(0.26),
+                            );
+                        }
+                        painter.text_styled(
+                            line,
+                            Point::new(inner.x, y),
+                            node.style.font_size,
+                            fg,
+                            node.style.font_kind,
+                        );
+                    }
+                }
+                if self.focused == Some(id) && (self.clock * 2.2).fract() < 0.58 {
+                    let (cline, ccol) = cursor_to_line_col(value, *cursor);
+                    let line_str = value.split('\n').nth(cline).unwrap_or("");
+                    let prefix: String = line_str.chars().take(ccol).collect();
+                    let tw =
+                        painter.measure_text(&prefix, node.style.font_size, node.style.font_kind);
+                    let cx = inner.x + tw + 1.0;
+                    let cy = inner.y + cline as f32 * line_h - *scroll_y;
+                    painter.line(
+                        Point::new(cx, cy + 1.0),
+                        Point::new(cx, cy + line_h - 3.0),
+                        1.5,
+                        accent,
+                    );
+                }
+                painter.pop_clip();
+            }
+            WidgetKind::Select {
+                value,
+                placeholder,
+                options,
+                open,
+                ..
+            } => {
+                let accent = p.accent;
+                let border_c = if *open {
+                    accent
+                } else {
+                    border_col.lerp(accent, focus_t)
+                };
+                if *open || focus_t > 0.02 {
+                    let ha = if *open { 0.16 } else { 0.14 * focus_t };
+                    painter.fill_rounded(
+                        rect.inflate(2.5),
+                        node.style.radius.top_left + 2.5,
+                        accent.with_alpha(ha),
+                    );
+                }
+                painter
+                    .quad(rect)
+                    .fill(bg)
+                    .border(1.15, border_c)
+                    .radius(node.style.radius)
+                    .draw();
+
+                let selected_opt = options.iter().find(|o| o.value == *value);
+                let mut tx = rect.x + 12.0;
+                if let Some(ic) = selected_opt.and_then(|o| o.icon.as_deref()) {
+                    draw_named_icon(
+                        painter,
+                        ic,
+                        Point::new(tx + 5.0, rect.center().y),
+                        p.accent.mul_alpha(node_alpha),
+                    );
+                    tx += 20.0;
+                }
+                let (disp, col) = match selected_opt {
+                    Some(opt) => (opt.label.as_str(), fg),
+                    None if !value.is_empty() => (value.as_str(), fg),
+                    None => (placeholder.as_str(), fg.with_alpha(0.48)),
+                };
+                painter.text_left_center(
+                    disp,
+                    Rect::new(tx, rect.y, (rect.right() - tx - 28.0).max(16.0), rect.height),
+                    node.style.font_size,
+                    col,
+                    node.style.font_kind,
+                );
+                draw_named_icon(
+                    painter,
+                    if *open { "chevron_up" } else { "chevron_down" },
+                    Point::new(rect.right() - 15.0, rect.center().y),
+                    p.text_muted.mul_alpha(node_alpha),
+                );
+            }
             WidgetKind::Viewport { name } => {
                 painter.push_clip(rect);
                 viewport_painter(name, rect, painter);
@@ -3095,6 +4950,11 @@ fn layout_mode_of(w: &WidgetKind) -> ContainerLayout {
 }
 
 fn node_blocks_pointer(n: &UiNode) -> bool {
+    match &n.widget {
+        WidgetKind::Drawer { open, .. } | WidgetKind::Dialog { open, .. } => return *open,
+        WidgetKind::Popover { .. } | WidgetKind::ContextMenu { .. } => return false,
+        _ => {}
+    }
     if n.layout.blocks_pointer {
         return true;
     }

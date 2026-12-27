@@ -141,6 +141,10 @@ pub enum ControlAnim {
         height: Spring,
         init: bool,
     },
+    Overlay {
+        progress: Spring,
+        init: bool,
+    },
 }
 
 impl ControlAnim {
@@ -177,6 +181,13 @@ impl ControlAnim {
     pub fn smooth_height() -> Self {
         Self::SmoothHeight {
             height: Spring::new(0.0, SpringConfig::new(240.0, 24.0, 1.0)),
+            init: false,
+        }
+    }
+
+    pub fn overlay() -> Self {
+        Self::Overlay {
+            progress: Spring::new(0.0, SpringConfig::new(340.0, 26.0, 1.0)),
             init: false,
         }
     }

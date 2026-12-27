@@ -16,8 +16,8 @@ use tessera_render::FontKind;
 
 use crate::anim_state::ControlAnim;
 use crate::tree::{
-    AlignKind, AnchorKind, BindingTarget, LayoutStyle, NodeId, PropBinding, ScopeId, ShaderSpec,
-    StyleOverrides, UiNode, UiTree, VisualStyle, WidgetKind,
+    AlignKind, AnchorKind, BindingTarget, LayoutStyle, MenuItem, NodeId, PropBinding, ScopeId,
+    SelectOption, ShaderSpec, StyleOverrides, UiNode, UiTree, VisualStyle, WidgetKind,
 };
 use crate::value::{parse_hex_color, Bindings, UiValue};
 use crate::widget::WidgetRegistry;
@@ -481,9 +481,21 @@ fn populate_items(
                     }
                     continue;
                 }
-                if name == "on_change" {
+                if name == "on_change" || name == "on_select" {
                     if let Some(n) = tree.get_mut(owner) {
                         n.on_change = Some(value.clone());
+                    }
+                    continue;
+                }
+                if name == "on_close" || name == "on_remove" {
+                    if let Some(n) = tree.get_mut(owner) {
+                        n.on_close = Some(value.clone());
+                    }
+                    continue;
+                }
+                if name == "on_context_menu" {
+                    if let Some(n) = tree.get_mut(owner) {
+                        n.on_context_menu = Some(value.clone());
                     }
                     continue;
                 }
@@ -1163,6 +1175,13 @@ fn is_layout_property(name: &str) -> bool {
             | "wrap"
             | "size"
             | "smooth_h"
+            | "open"
+            | "side"
+            | "panel_w"
+            | "panel_h"
+            | "panel_size"
+            | "placement"
+            | "anchor_pos"
     )
 }
 
@@ -1379,9 +1398,9 @@ fn initial_widget(
         "input" => {
             layout.h = Some(38.0);
             style.radius = CornerRadius::all(9.0);
-            style.bg = th_color(bindings, "theme.void", Color::hex(0x11121A));
-            style.border_color = th_color(bindings, "theme.primary", Color::hex(0xB4BEFE));
-            style.fg = th_color(bindings, "theme.text", Color::hex(0xE8ECFC));
+            style.bg = th_color(bindings, "theme.void", Color::hex(0xEFEFF8));
+            style.border_color = th_color(bindings, "theme.primary", Color::hex(0x6D7AF2));
+            style.fg = th_color(bindings, "theme.text", Color::hex(0x1F2438));
             style.font_size = 13.0;
             WidgetKind::TextInput {
                 value: String::new(),
@@ -1391,6 +1410,190 @@ fn initial_widget(
                 icon: None,
                 clearable: false,
                 error: false,
+            }
+        }
+        "kbd" => {
+            layout.h = Some(22.0);
+            layout.pad_x = 7.0;
+            layout.pad_y = 2.0;
+            style.radius = CornerRadius::all(5.5);
+            style.bg = th_color(bindings, "theme.surface", Color::hex(0xF6F6FC));
+            style.border_width = 1.0;
+            style.border_color = th_color(bindings, "theme.border_strong", Color::hexa(0x2B325240));
+            style.fg = th_color(bindings, "theme.text_soft", Color::hex(0x525A78));
+            style.font_size = 10.5;
+            style.font_kind = FontKind::Mono;
+            WidgetKind::Kbd {
+                keys: String::new(),
+            }
+        }
+        "chip" | "tag" => {
+            layout.h = Some(26.0);
+            layout.pad_x = 10.0;
+            layout.pad_y = 3.0;
+            style.radius = CornerRadius::all(999.0);
+            style.bg = th_color(bindings, "theme.surface", Color::hex(0xF6F6FC));
+            style.border_width = 1.0;
+            style.border_color = th_color(bindings, "theme.border", Color::hexa(0x2B325222));
+            style.fg = th_color(bindings, "theme.text_soft", Color::hex(0x525A78));
+            style.font_size = 11.5;
+            style.hover.bg = Some(th_color(bindings, "theme.hover", Color::hex(0xE8EAF8)));
+            style.hover.color = Some(th_color(bindings, "theme.text", Color::hex(0x1F2438)));
+            style.active_style.bg = Some(th_color(bindings, "theme.primary_dim", Color::hexa(0x6D7AF21F)));
+            style.active_style.border_color = Some(th_color(bindings, "theme.primary_border", Color::hexa(0x6D7AF26B)));
+            style.active_style.color = Some(th_color(bindings, "theme.primary", Color::hex(0x6D7AF2)));
+            style.press.scale = Some(0.96);
+            WidgetKind::Chip {
+                label: String::new(),
+                icon: None,
+                dot: false,
+                removable: false,
+            }
+        }
+        "callout" | "alert" => {
+            layout.pad_x = 16.0;
+            layout.pad_y = 13.0;
+            layout.gap = 4.0;
+            style.radius = CornerRadius::all(11.0);
+            style.font_size = 13.0;
+            style.fg = th_color(bindings, "theme.text", Color::hex(0x1F2438));
+            WidgetKind::Callout {
+                title: String::new(),
+                description: None,
+                variant: "info".to_string(),
+                icon: None,
+                dismissible: false,
+            }
+        }
+        "spinner" => {
+            layout.h = Some(24.0);
+            style.fg = th_color(bindings, "theme.primary", Color::hex(0x6D7AF2));
+            style.font_size = 12.5;
+            WidgetKind::Spinner {
+                label: None,
+                thickness: 2.1,
+            }
+        }
+        "skeleton" => {
+            layout.h = Some(14.0);
+            style.radius = CornerRadius::all(7.0);
+            style.bg = th_color(bindings, "theme.hover", Color::hex(0xE8EAF8));
+            WidgetKind::Skeleton
+        }
+        "stepper" => {
+            style.radius = CornerRadius::all(9.0);
+            style.bg = th_color(bindings, "theme.void", Color::hex(0xEFEFF8));
+            style.border_color = th_color(bindings, "theme.primary", Color::hex(0x6D7AF2));
+            style.fg = th_color(bindings, "theme.text", Color::hex(0x1F2438));
+            style.font_size = 12.5;
+            WidgetKind::Stepper {
+                label: None,
+                value: 0.0,
+                min: 0.0,
+                max: 100.0,
+                step: 1.0,
+                suffix: None,
+                editing_text: None,
+            }
+        }
+        "textarea" => {
+            layout.h = Some(104.0);
+            layout.pad_x = 12.0;
+            layout.pad_y = 10.0;
+            style.radius = CornerRadius::all(10.0);
+            style.bg = th_color(bindings, "theme.void", Color::hex(0xEFEFF8));
+            style.border_color = th_color(bindings, "theme.primary", Color::hex(0x6D7AF2));
+            style.fg = th_color(bindings, "theme.text", Color::hex(0x1F2438));
+            style.font_size = 12.5;
+            style.wrap = true;
+            WidgetKind::TextArea {
+                value: String::new(),
+                placeholder: String::new(),
+                cursor: 0,
+                select_all: false,
+                scroll_y: 0.0,
+            }
+        }
+        "select" => {
+            layout.h = Some(36.0);
+            style.radius = CornerRadius::all(9.0);
+            style.bg = th_color(bindings, "theme.card", Color::hex(0xFFFFFF));
+            style.border_width = 1.0;
+            style.border_color = th_color(bindings, "theme.border_strong", Color::hexa(0x2B325240));
+            style.fg = th_color(bindings, "theme.text", Color::hex(0x1F2438));
+            style.font_size = 12.5;
+            style.hover.bg = Some(th_color(bindings, "theme.hover", Color::hex(0xE8EAF8)));
+            WidgetKind::Select {
+                value: String::new(),
+                placeholder: "Seçiniz...".to_string(),
+                options: Vec::new(),
+                searchable: false,
+                open: false,
+                query: String::new(),
+                highlighted: 0,
+            }
+        }
+        "popover" => {
+            layout.pad_x = 14.0;
+            layout.pad_y = 12.0;
+            layout.gap = 8.0;
+            style.radius = CornerRadius::all(12.0);
+            style.bg = th_color(bindings, "theme.card", Color::hex(0xFFFFFF));
+            style.border_width = 1.0;
+            style.border_color = th_color(bindings, "theme.border_strong", Color::hexa(0x2B325240));
+            style.shadow_blur = 24.0;
+            WidgetKind::Popover {
+                open: false,
+                placement: "bottom".to_string(),
+                width: 240.0,
+            }
+        }
+        "context_menu" => {
+            style.radius = CornerRadius::all(10.0);
+            style.bg = th_color(bindings, "theme.card", Color::hex(0xFFFFFF));
+            style.border_width = 1.0;
+            style.border_color = th_color(bindings, "theme.border_strong", Color::hexa(0x2B325240));
+            style.fg = th_color(bindings, "theme.text", Color::hex(0x1F2438));
+            WidgetKind::ContextMenu {
+                open: false,
+                items: Vec::new(),
+                anchor_pos: None,
+                highlighted: 0,
+            }
+        }
+        "drawer" => {
+            layout.anchor = AnchorKind::Fill;
+            layout.blocks_pointer = true;
+            layout.pad_x = 22.0;
+            layout.pad_y = 20.0;
+            layout.gap = 14.0;
+            style.bg = th_color(bindings, "theme.panel", Color::hex(0xFFFFFF));
+            style.border_width = 1.0;
+            style.border_color = th_color(bindings, "theme.border_strong", Color::hexa(0x2B325240));
+            style.fg = th_color(bindings, "theme.text", Color::hex(0x1F2438));
+            WidgetKind::Drawer {
+                open: false,
+                side: "right".to_string(),
+                title: None,
+                panel_size: 360.0,
+            }
+        }
+        "dialog" => {
+            layout.anchor = AnchorKind::Fill;
+            layout.blocks_pointer = true;
+            layout.pad_x = 24.0;
+            layout.pad_y = 22.0;
+            layout.gap = 14.0;
+            style.radius = CornerRadius::all(16.0);
+            style.bg = th_color(bindings, "theme.panel", Color::hex(0xFFFFFF));
+            style.border_width = 1.0;
+            style.border_color = th_color(bindings, "theme.border_strong", Color::hexa(0x2B325240));
+            style.fg = th_color(bindings, "theme.text", Color::hex(0x1F2438));
+            WidgetKind::Dialog {
+                open: false,
+                title: None,
+                panel_w: 440.0,
+                panel_h: None,
             }
         }
         _ => WidgetKind::Surface,
@@ -1521,7 +1724,106 @@ fn refresh_theme_defaults(n: &mut UiNode, bindings: &Bindings) {
         }
         WidgetKind::Text { .. } | WidgetKind::Icon { .. } => {
             if !n.has_explicit("color") {
-                n.style.fg = th_color(bindings, "theme.text", Color::hex(0xE8ECFC));
+                n.style.fg = th_color(bindings, "theme.text", Color::hex(0x1F2438));
+            }
+        }
+        WidgetKind::Kbd { .. } => {
+            if !n.has_explicit("bg") {
+                n.style.bg = th_color(bindings, "theme.surface", Color::hex(0xF6F6FC));
+            }
+            if !n.has_explicit("border_color") {
+                n.style.border_color = th_color(bindings, "theme.border_strong", Color::hexa(0x2B325240));
+            }
+            if !n.has_explicit("color") {
+                n.style.fg = th_color(bindings, "theme.text_soft", Color::hex(0x525A78));
+            }
+        }
+        WidgetKind::Chip { .. } => {
+            if !n.has_explicit("bg") {
+                n.style.bg = th_color(bindings, "theme.surface", Color::hex(0xF6F6FC));
+            }
+            if !n.has_explicit("border_color") {
+                n.style.border_color = th_color(bindings, "theme.border", Color::hexa(0x2B325222));
+            }
+            if !n.has_explicit("color") {
+                n.style.fg = th_color(bindings, "theme.text_soft", Color::hex(0x525A78));
+            }
+            if !n.has_explicit("hover.bg") {
+                n.style.hover.bg = Some(th_color(bindings, "theme.hover", Color::hex(0xE8EAF8)));
+            }
+            if !n.has_explicit("hover.color") {
+                n.style.hover.color = Some(th_color(bindings, "theme.text", Color::hex(0x1F2438)));
+            }
+            if !n.has_explicit("active.bg") {
+                n.style.active_style.bg = Some(th_color(bindings, "theme.primary_dim", Color::hexa(0x6D7AF21F)));
+            }
+            if !n.has_explicit("active.border_color") {
+                n.style.active_style.border_color = Some(th_color(bindings, "theme.primary_border", Color::hexa(0x6D7AF26B)));
+            }
+            if !n.has_explicit("active.color") {
+                n.style.active_style.color = Some(th_color(bindings, "theme.primary", Color::hex(0x6D7AF2)));
+            }
+        }
+        WidgetKind::Callout { .. } => {
+            if !n.has_explicit("color") {
+                n.style.fg = th_color(bindings, "theme.text", Color::hex(0x1F2438));
+            }
+        }
+        WidgetKind::Spinner { .. } => {
+            if !n.has_explicit("color") {
+                n.style.fg = th_color(bindings, "theme.primary", Color::hex(0x6D7AF2));
+            }
+        }
+        WidgetKind::Skeleton => {
+            if !n.has_explicit("bg") {
+                n.style.bg = th_color(bindings, "theme.hover", Color::hex(0xE8EAF8));
+            }
+        }
+        WidgetKind::Stepper { .. } | WidgetKind::TextArea { .. } => {
+            if !n.has_explicit("bg") {
+                n.style.bg = th_color(bindings, "theme.void", Color::hex(0xEFEFF8));
+            }
+            if !n.has_explicit("border_color") {
+                n.style.border_color = th_color(bindings, "theme.primary", Color::hex(0x6D7AF2));
+            }
+            if !n.has_explicit("color") {
+                n.style.fg = th_color(bindings, "theme.text", Color::hex(0x1F2438));
+            }
+        }
+        WidgetKind::Select { .. } => {
+            if !n.has_explicit("bg") {
+                n.style.bg = th_color(bindings, "theme.card", Color::hex(0xFFFFFF));
+            }
+            if !n.has_explicit("border_color") {
+                n.style.border_color = th_color(bindings, "theme.border_strong", Color::hexa(0x2B325240));
+            }
+            if !n.has_explicit("color") {
+                n.style.fg = th_color(bindings, "theme.text", Color::hex(0x1F2438));
+            }
+            if !n.has_explicit("hover.bg") {
+                n.style.hover.bg = Some(th_color(bindings, "theme.hover", Color::hex(0xE8EAF8)));
+            }
+        }
+        WidgetKind::Popover { .. } | WidgetKind::ContextMenu { .. } => {
+            if !n.has_explicit("bg") {
+                n.style.bg = th_color(bindings, "theme.card", Color::hex(0xFFFFFF));
+            }
+            if !n.has_explicit("border_color") {
+                n.style.border_color = th_color(bindings, "theme.border_strong", Color::hexa(0x2B325240));
+            }
+            if !n.has_explicit("color") {
+                n.style.fg = th_color(bindings, "theme.text", Color::hex(0x1F2438));
+            }
+        }
+        WidgetKind::Drawer { .. } | WidgetKind::Dialog { .. } => {
+            if !n.has_explicit("bg") {
+                n.style.bg = th_color(bindings, "theme.panel", Color::hex(0xFFFFFF));
+            }
+            if !n.has_explicit("border_color") {
+                n.style.border_color = th_color(bindings, "theme.border_strong", Color::hexa(0x2B325240));
+            }
+            if !n.has_explicit("color") {
+                n.style.fg = th_color(bindings, "theme.text", Color::hex(0x1F2438));
             }
         }
         _ => {}
@@ -1555,6 +1857,27 @@ fn apply_primary_arg(widget: &mut WidgetKind, v: &UiValue) {
                 *value = next;
                 *cursor = (*cursor).min(char_len);
             }
+        }
+        WidgetKind::Kbd { keys } => *keys = v.to_display_string(),
+        WidgetKind::Chip { label, .. } => *label = v.to_display_string(),
+        WidgetKind::Callout { title, .. } => *title = v.to_display_string(),
+        WidgetKind::Spinner { label, .. } => {
+            let s = v.to_display_string();
+            *label = if s.is_empty() { None } else { Some(s) };
+        }
+        WidgetKind::Stepper { value, .. } => *value = v.as_f32().unwrap_or(0.0),
+        WidgetKind::TextArea { value, cursor, .. } => {
+            let next = v.to_display_string();
+            if *value != next {
+                let char_len = next.chars().count();
+                *value = next;
+                *cursor = (*cursor).min(char_len);
+            }
+        }
+        WidgetKind::Select { value, .. } => *value = v.to_display_string(),
+        WidgetKind::Drawer { title, .. } | WidgetKind::Dialog { title, .. } => {
+            let s = v.to_display_string();
+            *title = if s.is_empty() { None } else { Some(s) };
         }
         WidgetKind::Custom { widget, .. } => widget.set_primary_arg(v),
         _ => {}
@@ -1674,7 +1997,10 @@ fn apply_property(n: &mut UiNode, name: &str, v: &UiValue) {
             let s = v.to_display_string();
             let opt = if s.is_empty() { None } else { Some(s) };
             match &mut n.widget {
-                WidgetKind::Button { icon, .. } | WidgetKind::TextInput { icon, .. } => *icon = opt,
+                WidgetKind::Button { icon, .. }
+                | WidgetKind::TextInput { icon, .. }
+                | WidgetKind::Chip { icon, .. }
+                | WidgetKind::Callout { icon, .. } => *icon = opt,
                 _ => {}
             }
         }
@@ -1684,8 +2010,170 @@ fn apply_property(n: &mut UiNode, name: &str, v: &UiValue) {
             }
         }
         "dot" => {
-            if let WidgetKind::Badge { dot, .. } = &mut n.widget {
-                *dot = v.as_bool();
+            match &mut n.widget {
+                WidgetKind::Badge { dot, .. } | WidgetKind::Chip { dot, .. } => *dot = v.as_bool(),
+                _ => {}
+            }
+        }
+        "removable" => {
+            if let WidgetKind::Chip { removable, .. } = &mut n.widget {
+                *removable = v.as_bool();
+            }
+        }
+        "selected" => {
+            n.style.active = v.as_bool();
+        }
+        "variant" => {
+            if let WidgetKind::Callout { variant, .. } = &mut n.widget {
+                *variant = v.to_display_string();
+            }
+        }
+        "description" | "desc" => {
+            if let WidgetKind::Callout { description, .. } = &mut n.widget {
+                let s = v.to_display_string();
+                *description = if s.is_empty() { None } else { Some(s) };
+            }
+        }
+        "dismissible" => {
+            if let WidgetKind::Callout { dismissible, .. } = &mut n.widget {
+                *dismissible = v.as_bool();
+            }
+        }
+        "suffix" => {
+            if let WidgetKind::Stepper { suffix, .. } = &mut n.widget {
+                let s = v.to_display_string();
+                *suffix = if s.is_empty() { None } else { Some(s) };
+            }
+        }
+        "searchable" => {
+            if let WidgetKind::Select { searchable, .. } = &mut n.widget {
+                *searchable = v.as_bool();
+            }
+        }
+        "options" => {
+            if let (WidgetKind::Select { options, .. }, UiValue::List(list)) = (&mut n.widget, v) {
+                *options = list
+                    .iter()
+                    .map(|m| {
+                        let label = m
+                            .get("label")
+                            .or_else(|| m.get("title"))
+                            .map(UiValue::to_display_string)
+                            .unwrap_or_default();
+                        let value = m
+                            .get("value")
+                            .map(UiValue::to_display_string)
+                            .unwrap_or_else(|| label.clone());
+                        let icon = m
+                            .get("icon")
+                            .map(UiValue::to_display_string)
+                            .filter(|s| !s.is_empty());
+                        let description = m
+                            .get("description")
+                            .or_else(|| m.get("desc"))
+                            .map(UiValue::to_display_string)
+                            .filter(|s| !s.is_empty());
+                        SelectOption {
+                            label,
+                            value,
+                            icon,
+                            description,
+                        }
+                    })
+                    .collect();
+            }
+        }
+        "items" => {
+            if let (WidgetKind::ContextMenu { items, .. }, UiValue::List(list)) = (&mut n.widget, v) {
+                *items = list
+                    .iter()
+                    .map(|m| {
+                        let separator = m.get("separator").is_some_and(UiValue::as_bool);
+                        let label = m
+                            .get("label")
+                            .or_else(|| m.get("title"))
+                            .map(UiValue::to_display_string)
+                            .unwrap_or_default();
+                        let value = m
+                            .get("value")
+                            .map(UiValue::to_display_string)
+                            .unwrap_or_else(|| label.clone());
+                        let icon = m
+                            .get("icon")
+                            .map(UiValue::to_display_string)
+                            .filter(|s| !s.is_empty());
+                        let shortcut = m
+                            .get("shortcut")
+                            .map(UiValue::to_display_string)
+                            .filter(|s| !s.is_empty());
+                        let danger = m.get("danger").is_some_and(UiValue::as_bool);
+                        let disabled = m.get("disabled").is_some_and(UiValue::as_bool);
+                        MenuItem {
+                            label,
+                            value,
+                            icon,
+                            shortcut,
+                            danger,
+                            separator,
+                            disabled,
+                        }
+                    })
+                    .collect();
+            }
+        }
+        "open" => {
+            let is_open = v.as_bool();
+            match &mut n.widget {
+                WidgetKind::Select { open, .. }
+                | WidgetKind::Popover { open, .. }
+                | WidgetKind::ContextMenu { open, .. }
+                | WidgetKind::Drawer { open, .. }
+                | WidgetKind::Dialog { open, .. } => *open = is_open,
+                _ => {}
+            }
+        }
+        "placement" => {
+            if let WidgetKind::Popover { placement, .. } = &mut n.widget {
+                *placement = v.to_display_string();
+            }
+        }
+        "side" => {
+            if let WidgetKind::Drawer { side, .. } = &mut n.widget {
+                *side = v.to_display_string();
+            }
+        }
+        "title" => {
+            let s = v.to_display_string();
+            let opt = if s.is_empty() { None } else { Some(s) };
+            match &mut n.widget {
+                WidgetKind::Drawer { title, .. } | WidgetKind::Dialog { title, .. } => *title = opt,
+                WidgetKind::Callout { title, .. } => {
+                    if let Some(t) = opt {
+                        *title = t;
+                    }
+                }
+                _ => {}
+            }
+        }
+        "panel_w" | "panel_size" => {
+            let sz = v.as_f32().unwrap_or(360.0);
+            match &mut n.widget {
+                WidgetKind::Drawer { panel_size, .. } => *panel_size = sz,
+                WidgetKind::Dialog { panel_w, .. } => *panel_w = sz,
+                WidgetKind::Popover { width, .. } => *width = sz,
+                _ => {}
+            }
+        }
+        "panel_h" => {
+            if let WidgetKind::Dialog { panel_h, .. } = &mut n.widget {
+                *panel_h = v.as_f32();
+            }
+        }
+        "anchor_pos" => {
+            if let WidgetKind::ContextMenu { anchor_pos, .. } = &mut n.widget {
+                *anchor_pos = v
+                    .as_tuple2()
+                    .map(|(x, y)| tessera_core::Point::new(x, y));
             }
         }
         "clearable" => {
@@ -1732,8 +2220,12 @@ fn apply_property(n: &mut UiNode, name: &str, v: &UiValue) {
             n.style.shortcut = if s.is_empty() { None } else { Some(s) };
         }
         "placeholder" => {
-            if let WidgetKind::TextInput { placeholder, .. } = &mut n.widget {
-                *placeholder = v.to_display_string();
+            let s = v.to_display_string();
+            match &mut n.widget {
+                WidgetKind::TextInput { placeholder, .. }
+                | WidgetKind::TextArea { placeholder, .. }
+                | WidgetKind::Select { placeholder, .. } => *placeholder = s,
+                _ => {}
             }
         }
         "label" => {
@@ -1743,7 +2235,9 @@ fn apply_property(n: &mut UiNode, name: &str, v: &UiValue) {
                 | WidgetKind::Checkbox { label, .. }
                 | WidgetKind::Radio { label, .. }
                 | WidgetKind::Slider { label, .. }
-                | WidgetKind::Progress { label, .. } => *label = s,
+                | WidgetKind::Progress { label, .. }
+                | WidgetKind::Stepper { label, .. }
+                | WidgetKind::Spinner { label, .. } => *label = s,
                 _ => {}
             }
         }
@@ -1760,7 +2254,8 @@ fn apply_property(n: &mut UiNode, name: &str, v: &UiValue) {
             match &mut n.widget {
                 WidgetKind::Slider { min, .. }
                 | WidgetKind::Progress { min, .. }
-                | WidgetKind::RingProgress { min, .. } => *min = m,
+                | WidgetKind::RingProgress { min, .. }
+                | WidgetKind::Stepper { min, .. } => *min = m,
                 _ => {}
             }
         }
@@ -1769,18 +2264,24 @@ fn apply_property(n: &mut UiNode, name: &str, v: &UiValue) {
             match &mut n.widget {
                 WidgetKind::Slider { max, .. }
                 | WidgetKind::Progress { max, .. }
-                | WidgetKind::RingProgress { max, .. } => *max = m,
+                | WidgetKind::RingProgress { max, .. }
+                | WidgetKind::Stepper { max, .. } => *max = m,
                 _ => {}
             }
         }
         "thickness" => {
-            if let WidgetKind::RingProgress { thickness, .. } = &mut n.widget {
-                *thickness = v.as_f32().unwrap_or(2.0).max(1.0);
+            let th = v.as_f32().unwrap_or(2.0).max(1.0);
+            match &mut n.widget {
+                WidgetKind::RingProgress { thickness, .. }
+                | WidgetKind::Spinner { thickness, .. } => *thickness = th,
+                _ => {}
             }
         }
         "step" => {
-            if let WidgetKind::Slider { step, .. } = &mut n.widget {
-                *step = v.as_f32().unwrap_or(0.01);
+            let st = v.as_f32().unwrap_or(0.01);
+            match &mut n.widget {
+                WidgetKind::Slider { step, .. } | WidgetKind::Stepper { step, .. } => *step = st,
+                _ => {}
             }
         }
         other => {

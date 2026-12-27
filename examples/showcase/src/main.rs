@@ -76,6 +76,19 @@ struct ShowcaseApp {
     win_corner_mode: usize,
     win_border_w: f32,
     modal_open: bool,
+    drawer_open: bool,
+    popover_open: bool,
+    ctx_open: bool,
+    ctx_pos: (f32, f32),
+    callout_visible: bool,
+
+    // Stage 2 widget states
+    select_lang: String,
+    select_open_preview: bool,
+    stepper_cols: f32,
+    stepper_radius: f32,
+    chip_selected: [bool; 3],
+    form_notes: String,
 
     // Controls state
     slider_a: f32,
@@ -132,6 +145,17 @@ impl ShowcaseApp {
             win_corner_mode: 0,
             win_border_w: 1.0,
             modal_open: false,
+            drawer_open: false,
+            popover_open: false,
+            ctx_open: false,
+            ctx_pos: (360.0, 260.0),
+            callout_visible: true,
+            select_lang: "rust".to_string(),
+            select_open_preview: false,
+            stepper_cols: 4.0,
+            stepper_radius: 12.0,
+            chip_selected: [true, false, true],
+            form_notes: "Tessera parlak pastel tasarım dili:\n- Ferah yüzeyler ve ince konturlar\n- Tatlı yay fiziği animasyonları".to_string(),
             slider_a: 64.0,
             slider_b: 0.85,
             progress_val: 68.0,
@@ -182,6 +206,45 @@ impl ShowcaseApp {
             })
             .collect();
         self.bindings.set_list("app.scroll_items", items);
+
+        let opt = |label: &str, value: &str, icon: &str| {
+            let mut m = HashMap::new();
+            m.insert("label".into(), UiValue::String(label.into()));
+            m.insert("value".into(), UiValue::String(value.into()));
+            m.insert("icon".into(), UiValue::String(icon.into()));
+            m
+        };
+        self.bindings.set_list(
+            "app.lang_options",
+            vec![
+                opt("Rust + wgpu", "rust", "zap"),
+                opt("Tessera DSL (.tess)", "tess", "sparkles"),
+                opt("WGSL Shader", "wgsl", "layers"),
+                opt("Pastel Tasarım Sistemi", "design", "palette"),
+                opt("Masaüstü Editör", "editor", "file_code"),
+            ],
+        );
+
+        let mi = |label: &str, value: &str, icon: &str, sc: &str, danger: bool, sep: bool| {
+            let mut m = HashMap::new();
+            m.insert("label".into(), UiValue::String(label.into()));
+            m.insert("value".into(), UiValue::String(value.into()));
+            m.insert("icon".into(), UiValue::String(icon.into()));
+            m.insert("shortcut".into(), UiValue::String(sc.into()));
+            m.insert("danger".into(), UiValue::Bool(danger));
+            m.insert("separator".into(), UiValue::Bool(sep));
+            m
+        };
+        self.bindings.set_list(
+            "app.ctx_items",
+            vec![
+                mi("Kopyala", "copy", "copy", "Ctrl+C", false, false),
+                mi("Bileşeni İncele", "inspect", "search", "Ctrl+I", false, false),
+                mi("Tema Değiştir", "theme", "palette", "Alt+T", false, false),
+                mi("", "", "", "", false, true),
+                mi("Sıfırla", "reset", "trash", "Del", true, false),
+            ],
+        );
     }
 
     fn push_toast(&mut self, kind: &str, text: impl Into<String>) {
@@ -218,6 +281,25 @@ impl ShowcaseApp {
         };
         b.set_num("app.win_radius", win_r);
         b.set_bool("app.modal_open", self.modal_open);
+        b.set_bool("app.drawer_open", self.drawer_open);
+        b.set_bool("app.popover_open", self.popover_open);
+        b.set_bool("app.ctx_open", self.ctx_open);
+        b.set(
+            "app.ctx_pos",
+            UiValue::Tuple(vec![
+                UiValue::Number(self.ctx_pos.0 as f64),
+                UiValue::Number(self.ctx_pos.1 as f64),
+            ]),
+        );
+        b.set_bool("app.callout_visible", self.callout_visible);
+        b.set_str("app.select_lang", self.select_lang.clone());
+        b.set_bool("app.select_open_preview", self.select_open_preview);
+        b.set_num("app.stepper_cols", self.stepper_cols as f64);
+        b.set_num("app.stepper_radius", self.stepper_radius as f64);
+        b.set_bool("app.chip0", self.chip_selected[0]);
+        b.set_bool("app.chip1", self.chip_selected[1]);
+        b.set_bool("app.chip2", self.chip_selected[2]);
+        b.set_str("app.form_notes", self.form_notes.clone());
 
         b.set_num("app.slider_a", self.slider_a as f64);
         b.set_str("app.slider_a_lbl", format!("{}%", self.slider_a.round() as i32));
@@ -451,6 +533,64 @@ impl ShowcaseApp {
                 self.modal_open = false;
                 self.push_toast("ok", "Modal işlemi onaylandı!");
             }
+            "app.open_drawer" => self.drawer_open = true,
+            "app.close_drawer" => self.drawer_open = false,
+            "app.toggle_popover" => self.popover_open = !self.popover_open,
+            "app.close_popover" => self.popover_open = false,
+            "app.open_ctx" => {
+                if let Some(UiValue::Tuple(t)) = act.args.first() {
+                    if let (Some(x), Some(y)) = (
+                        t.first().and_then(UiValue::as_f32),
+                        t.get(1).and_then(UiValue::as_f32),
+                    ) {
+                        self.ctx_pos = (x, y);
+                    }
+                }
+                self.ctx_open = true;
+            }
+            "app.close_ctx" => self.ctx_open = false,
+            "app.on_ctx_select" => {
+                let val = act.arg_str(0).unwrap_or("").to_string();
+                self.ctx_open = false;
+                if val == "theme" {
+                    let next = (self.theme_id + 1) % 5;
+                    self.apply_theme_by_id(next, Some(window));
+                }
+                self.push_toast("info", format!("Bağlam menüsü: {val}"));
+            }
+            "app.dismiss_callout" => {
+                self.callout_visible = false;
+                self.push_toast("info", "Uyarı kartı gizlendi.");
+            }
+            "app.set_lang" => {
+                if let Some(s) = act.arg_str(0) {
+                    self.select_lang = s.to_string();
+                    self.select_open_preview = false;
+                    self.push_toast("ok", format!("Seçildi: {s}"));
+                }
+            }
+            "app.set_stepper_cols" => {
+                if let Some(v) = act.arg_f32(0) {
+                    self.stepper_cols = v;
+                }
+            }
+            "app.set_stepper_radius" => {
+                if let Some(v) = act.arg_f32(0) {
+                    self.stepper_radius = v;
+                }
+            }
+            "app.toggle_chip" => {
+                if let Some(i) = act.arg_usize(0) {
+                    if i < 3 {
+                        self.chip_selected[i] = !self.chip_selected[i];
+                    }
+                }
+            }
+            "app.set_form_notes" => {
+                if let Some(s) = act.arg_str(0) {
+                    self.form_notes = s.to_string();
+                }
+            }
             "app.toast" => {
                 let kind = act.arg_str(0).unwrap_or("info").to_string();
                 let msg = act.arg_str(1).unwrap_or("Bildirim").to_string();
@@ -560,6 +700,9 @@ impl ShowcaseApp {
         page: usize,
         theme_id: usize,
         modal_open: bool,
+        drawer_open: bool,
+        select_open: bool,
+        ctx_open: bool,
         focus_tabs: usize,
     ) {
         let mut renderer =
@@ -569,6 +712,9 @@ impl ShowcaseApp {
 
         self.page = page.min(3);
         self.modal_open = modal_open;
+        self.drawer_open = drawer_open;
+        self.select_open_preview = select_open;
+        self.ctx_open = ctx_open;
         self.apply_theme_by_id(theme_id, None);
         if self.page == 1 {
             self.race_target = 0.68;
@@ -738,9 +884,21 @@ fn main() {
         let height = get_usize("--height", 780) as u32;
         let focus_tabs = get_usize("--focus-tabs", 0);
         let modal_open = args.iter().any(|a| a == "--modal");
+        let drawer_open = args.iter().any(|a| a == "--drawer");
+        let select_open = args.iter().any(|a| a == "--select-open");
+        let ctx_open = args.iter().any(|a| a == "--ctx-open");
 
         ShowcaseApp::new().render_headless_snapshot(
-            &out_path, width, height, page, theme_id, modal_open, focus_tabs,
+            &out_path,
+            width,
+            height,
+            page,
+            theme_id,
+            modal_open,
+            drawer_open,
+            select_open,
+            ctx_open,
+            focus_tabs,
         );
         return;
     }

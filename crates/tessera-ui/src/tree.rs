@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use tessera_anim::SpringConfig;
-use tessera_core::{Color, CornerRadius, HitTestRegion, Rect};
+use tessera_core::{Color, CornerRadius, HitTestRegion, Point, Rect};
 use tessera_lang::{Expr, Item};
 use tessera_render::{FontKind, TextureId};
 
@@ -206,6 +206,27 @@ pub struct PropBinding {
     pub expr: Expr,
 }
 
+/// Option entry for `select` dropdown controls.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SelectOption {
+    pub label: String,
+    pub value: String,
+    pub icon: Option<String>,
+    pub description: Option<String>,
+}
+
+/// Entry for `context_menu` and popup action menus.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MenuItem {
+    pub label: String,
+    pub value: String,
+    pub icon: Option<String>,
+    pub shortcut: Option<String>,
+    pub danger: bool,
+    pub separator: bool,
+    pub disabled: bool,
+}
+
 /// Typed stateful widget payload stored directly in the `UiTree` arena,
 /// plus an open `Custom` variant backed by `Box<dyn CustomWidget>`.
 #[derive(Debug)]
@@ -289,6 +310,87 @@ pub enum WidgetKind {
         clearable: bool,
         error: bool,
     },
+    /// Keyboard shortcut keycap badge (`kbd("Ctrl+K")`).
+    Kbd {
+        keys: String,
+    },
+    /// Selectable and optionally removable pastel pill (`chip("Rust")`).
+    Chip {
+        label: String,
+        icon: Option<String>,
+        dot: bool,
+        removable: bool,
+    },
+    /// Pastel tinted callout / alert box (`callout("Title") { variant: "info", description: "..." }`).
+    Callout {
+        title: String,
+        description: Option<String>,
+        variant: String,
+        icon: Option<String>,
+        dismissible: bool,
+    },
+    /// Animated GPU loading spinner (`spinner { label: "Loading..." }`).
+    Spinner {
+        label: Option<String>,
+        thickness: f32,
+    },
+    /// Animated pastel shimmer placeholder (`skeleton { w: 180, h: 14, radius: 7 }`).
+    Skeleton,
+    /// Numeric stepper with `-` / `+` buttons and direct keyboard input (`stepper(app.val)`).
+    Stepper {
+        label: Option<String>,
+        value: f32,
+        min: f32,
+        max: f32,
+        step: f32,
+        suffix: Option<String>,
+        editing_text: Option<String>,
+    },
+    /// Multiline editable text area (`textarea(app.notes)`).
+    TextArea {
+        value: String,
+        placeholder: String,
+        cursor: usize,
+        select_all: bool,
+        scroll_y: f32,
+    },
+    /// Searchable, keyboard-navigable dropdown select (`select(app.val) { options: app.opts }`).
+    Select {
+        value: String,
+        placeholder: String,
+        options: Vec<SelectOption>,
+        searchable: bool,
+        open: bool,
+        query: String,
+        highlighted: usize,
+    },
+    /// Anchored floating popover container (`popover { open: app.open, placement: "bottom" }`).
+    Popover {
+        open: bool,
+        placement: String,
+        width: f32,
+    },
+    /// Floating action / right-click context menu (`context_menu { open: app.ctx_open, items: ... }`).
+    ContextMenu {
+        open: bool,
+        items: Vec<MenuItem>,
+        anchor_pos: Option<Point>,
+        highlighted: usize,
+    },
+    /// Slide-in side or bottom drawer (`drawer { open: app.drawer_open, side: "right", title: "..." }`).
+    Drawer {
+        open: bool,
+        side: String,
+        title: Option<String>,
+        panel_size: f32,
+    },
+    /// Centered modal dialog (`dialog { open: app.dialog_open, title: "..." }`).
+    Dialog {
+        open: bool,
+        title: Option<String>,
+        panel_w: f32,
+        panel_h: Option<f32>,
+    },
     /// Open extension point for user-registered Rust widgets (`WidgetRegistry`).
     Custom {
         name: String,
@@ -330,6 +432,8 @@ pub struct UiNode {
 
     pub on_click: Option<Expr>,
     pub on_change: Option<Expr>,
+    pub on_close: Option<Expr>,
+    pub on_context_menu: Option<Expr>,
     pub bindings: Vec<PropBinding>,
     /// Tracks properties explicitly set by the `.tess` author so theme switches NEVER clobber them.
     pub explicit_props: HashSet<String>,
@@ -358,11 +462,17 @@ impl UiNode {
             | WidgetKind::Radio { .. }
             | WidgetKind::Slider { .. }
             | WidgetKind::TextInput { .. }
+            | WidgetKind::TextArea { .. }
+            | WidgetKind::Stepper { .. }
+            | WidgetKind::Select { .. }
+            | WidgetKind::Chip { .. }
             | WidgetKind::Swatch { .. } => true,
+            WidgetKind::Callout { dismissible, .. } => *dismissible || self.on_click.is_some(),
             WidgetKind::Custom { widget, .. } => widget.is_interactive(),
             _ => {
                 self.on_click.is_some()
                     || self.on_change.is_some()
+                    || self.on_context_menu.is_some()
                     || self.layout.draggable == Some(false)
             }
         }
@@ -374,12 +484,16 @@ impl UiNode {
         }
         match &self.widget {
             WidgetKind::TextInput { .. }
+            | WidgetKind::TextArea { .. }
             | WidgetKind::Button { .. }
             | WidgetKind::IconButton { .. }
             | WidgetKind::Toggle { .. }
             | WidgetKind::Checkbox { .. }
             | WidgetKind::Radio { .. }
-            | WidgetKind::Slider { .. } => true,
+            | WidgetKind::Slider { .. }
+            | WidgetKind::Stepper { .. }
+            | WidgetKind::Select { .. }
+            | WidgetKind::Chip { .. } => true,
             WidgetKind::Custom { widget, .. } => widget.is_focusable(),
             _ => self.on_click.is_some(),
         }
@@ -409,7 +523,13 @@ impl UiNode {
             || self.style.active_style.bg.is_some()
             || self.style.active_style.border_color.is_some()
             || self.style.active_style.color.is_some()
-            || matches!(self.widget, WidgetKind::TextInput { .. })
+            || matches!(
+                self.widget,
+                WidgetKind::TextInput { .. }
+                    | WidgetKind::TextArea { .. }
+                    | WidgetKind::Stepper { .. }
+                    | WidgetKind::Select { .. }
+            )
     }
 
     pub fn ensure_visual_anim(&mut self) -> &mut VisualAnim {
@@ -592,6 +712,11 @@ impl UiTree {
             }
             WidgetKind::Segmented => ControlAnim::segmented(),
             WidgetKind::Scroll => ControlAnim::scroll(),
+            WidgetKind::Select { .. }
+            | WidgetKind::Popover { .. }
+            | WidgetKind::ContextMenu { .. }
+            | WidgetKind::Drawer { .. }
+            | WidgetKind::Dialog { .. } => ControlAnim::overlay(),
             _ if layout.scrollable => ControlAnim::scroll(),
             _ if layout.smooth_h => ControlAnim::smooth_height(),
             _ => ControlAnim::None,
@@ -623,6 +748,8 @@ impl UiTree {
             control_anim,
             on_click: None,
             on_change: None,
+            on_close: None,
+            on_context_menu: None,
             bindings: Vec::new(),
             explicit_props: HashSet::new(),
             scope,

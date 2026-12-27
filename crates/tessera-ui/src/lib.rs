@@ -8,11 +8,13 @@ pub mod runtime;
 pub mod tree;
 pub mod value;
 pub mod widget;
+pub mod widgets_ext;
 
 pub use icons::draw_named_icon;
 pub use runtime::{HitRegionSnapshot, TessRuntime};
 pub use tree::{
-    AlignKind, AnchorKind, LayoutStyle, NodeId, ScopeId, UiNode, UiTree, VisualStyle, WidgetKind,
+    AlignKind, AnchorKind, LayoutStyle, MenuItem, NodeId, ScopeId, SelectOption, UiNode, UiTree,
+    VisualStyle, WidgetKind,
 };
 pub use value::{parse_hex_color, ActionEvent, Bindings, UiValue};
 pub use widget::{CustomWidget, WidgetRegistry};
@@ -448,5 +450,143 @@ mod tests {
         // Escape clears focus
         let (consumed, _) = rt.on_key(Key::Escape, KeyState::Pressed, &bindings);
         assert!(consumed);
+    }
+
+    #[test]
+    fn stage2_select_search_and_keyboard_selection() {
+        let src = r#"
+            window("SelectTest") {
+                select(app.lang) {
+                    w: 220, h: 36
+                    searchable: true
+                    options: app.langs
+                    on_change: app.set_lang(value)
+                }
+            }
+        "#;
+        let mut rt = TessRuntime::from_source(src).unwrap();
+        let mut bindings = Bindings::new();
+        let make = |label: &str, value: &str| {
+            let mut m = std::collections::HashMap::new();
+            m.insert("label".into(), UiValue::String(label.into()));
+            m.insert("value".into(), UiValue::String(value.into()));
+            m
+        };
+        bindings.set_str("app.lang", "rust");
+        bindings.set_list(
+            "app.langs",
+            vec![make("Rust", "rust"), make("TypeScript", "ts"), make("WGSL", "wgsl")],
+        );
+        rt.update(0.016, Size::new(500.0, 400.0), &bindings);
+
+        // Click trigger to open dropdown
+        rt.on_pointer(
+            PointerEvent::Pressed {
+                button: MouseButton::Left,
+                position: Point::new(80.0, 18.0),
+            },
+            &bindings,
+        );
+        // Type "wg" to filter to WGSL and press Enter
+        rt.on_key(Key::Character("w".into()), KeyState::Pressed, &bindings);
+        rt.on_key(Key::Character("g".into()), KeyState::Pressed, &bindings);
+        let (consumed, actions) = rt.on_key(Key::Enter, KeyState::Pressed, &bindings);
+        assert!(consumed);
+        assert_eq!(actions.len(), 1);
+        assert_eq!(actions[0].name, "app.set_lang");
+        assert_eq!(actions[0].arg_str(0), Some("wgsl"));
+    }
+
+    #[test]
+    fn stage2_stepper_buttons_and_keyboard_editing() {
+        let src = r#"
+            window("StepperTest") {
+                stepper(app.cols) {
+                    w: 140, h: 34
+                    min: 1, max: 12, step: 1
+                    on_change: app.set_cols(value)
+                }
+            }
+        "#;
+        let mut rt = TessRuntime::from_source(src).unwrap();
+        let mut bindings = Bindings::new();
+        bindings.set_num("app.cols", 4.0);
+        rt.update(0.016, Size::new(300.0, 120.0), &bindings);
+
+        // Click '+' on right edge -> 5
+        let (_, actions) = rt.on_pointer(
+            PointerEvent::Pressed {
+                button: MouseButton::Left,
+                position: Point::new(125.0, 17.0),
+            },
+            &bindings,
+        );
+        assert_eq!(actions[0].arg_f32(0), Some(5.0));
+
+        // Direct keyboard typing "9" + Enter -> 9
+        rt.on_key(Key::Character("9".into()), KeyState::Pressed, &bindings);
+        let (_, actions) = rt.on_key(Key::Enter, KeyState::Pressed, &bindings);
+        assert_eq!(actions[0].arg_f32(0), Some(9.0));
+    }
+
+    #[test]
+    fn stage2_textarea_multiline_editing_and_chip_callout_dismiss() {
+        let src = r#"
+            window("Stage2Test") {
+                col {
+                    textarea(app.notes) {
+                        w: 300, h: 90
+                        on_change: app.set_notes(value)
+                    }
+                    chip("Tag") {
+                        w: 80, h: 26
+                        removable: true
+                        on_close: app.remove_tag()
+                    }
+                    callout("Note") {
+                        w: 300, h: 60
+                        dismissible: true
+                        on_close: app.dismiss_callout()
+                    }
+                }
+            }
+        "#;
+        let mut rt = TessRuntime::from_source(src).unwrap();
+        let mut bindings = Bindings::new();
+        bindings.set_str("app.notes", "Hi");
+        rt.update(0.016, Size::new(400.0, 300.0), &bindings);
+
+        // Click textarea, press Enter, type '!'
+        rt.on_pointer(
+            PointerEvent::Pressed {
+                button: MouseButton::Left,
+                position: Point::new(200.0, 16.0),
+            },
+            &bindings,
+        );
+        let (_, a1) = rt.on_key(Key::Enter, KeyState::Pressed, &bindings);
+        assert_eq!(a1[0].arg_str(0), Some("Hi\n"));
+        let (_, a2) = rt.on_key(Key::Character("!".into()), KeyState::Pressed, &bindings);
+        assert_eq!(a2[0].arg_str(0), Some("Hi\n!"));
+
+        // Click chip close button on right edge (y=90..116, x=68)
+        let (_, a3) = rt.on_pointer(
+            PointerEvent::Pressed {
+                button: MouseButton::Left,
+                position: Point::new(70.0, 102.0),
+            },
+            &bindings,
+        );
+        assert_eq!(a3[0].name, "app.remove_tag");
+
+        // Click callout dismiss button on top-right (y=116..176, x=280)
+        let (_, a4) = rt.on_pointer(
+            PointerEvent::Pressed {
+                button: MouseButton::Left,
+                position: Point::new(280.0, 134.0),
+            },
+            &bindings,
+        );
+        assert_eq!(a4[0].name, "app.dismiss_callout");
     }
 }
