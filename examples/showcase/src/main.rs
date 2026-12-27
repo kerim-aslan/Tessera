@@ -106,6 +106,19 @@ struct ShowcaseApp {
     code_line: usize,
     modifiers: Modifiers,
 
+    // Stage 4: Drawing Program & Game Engine Studio states
+    active_tool: String,
+    brush_color: Color,
+    brush_size: f32,
+    obj_pos: [f32; 3],
+    uv_offset: [f32; 2],
+    active_layer: String,
+    layers: Vec<(String, String, bool, bool, f32, Color)>,
+    playhead: f32,
+    playing: bool,
+    log_filter: String,
+    logs: Vec<(String, String, String, String)>,
+
     // Controls state
     slider_a: f32,
     slider_b: f32,
@@ -190,6 +203,28 @@ impl ShowcaseApp {
             code_lang: "rust".to_string(),
             code_line: 6,
             modifiers: Modifiers::default(),
+            active_tool: "pencil".to_string(),
+            brush_color: Color::hex(0x6D7AF2),
+            brush_size: 28.0,
+            obj_pos: [12.5, 4.0, -2.5],
+            uv_offset: [0.5, 0.25],
+            active_layer: "hero".to_string(),
+            layers: vec![
+                ("hero".into(), "Ana Karakter".into(), true, false, 1.0, Color::hex(0x6D7AF2)),
+                ("glow".into(), "Pastel Işık Katmanı".into(), true, false, 0.78, Color::hex(0xDF6EA9)),
+                ("grid".into(), "İzometrik Izgara".into(), true, true, 0.45, Color::hex(0x2FA378)),
+                ("bg".into(), "Arka Plan Tuval".into(), true, true, 1.0, Color::hex(0xE88246)),
+            ],
+            playhead: 42.0,
+            playing: false,
+            log_filter: "all".to_string(),
+            logs: vec![
+                ("info".into(), "00:14:02".into(), "[render]".into(), "wgpu 120 FPS SDF pipeline hazır (4 batch)".into()),
+                ("info".into(), "00:14:05".into(), "[scene]".into(), "Ana Karakter düğümü yüklendi (4 katman)".into()),
+                ("warn".into(), "00:14:09".into(), "[shader]".into(), "Pastel ışık örnekleme kalitesi yüksek modda".into()),
+                ("debug".into(), "00:14:12".into(), "[spring]".into(), "Yay fiziği 0.004s alt adım çözümü aktif".into()),
+                ("error".into(), "00:14:15".into(), "[asset]".into(), "opsiyonel_normal_map.png bulunamadı (fallback)".into()),
+            ],
             slider_a: 64.0,
             slider_b: 0.85,
             progress_val: 68.0,
@@ -320,6 +355,46 @@ impl ShowcaseApp {
                 cmd("new_tab", "Yeni Kod Sekmesi Oluştur", "Editör", "plus", "Ctrl+N"),
                 cmd("toggle_modal", "Kaydetme Diyaloğunu Göster", "Dosya", "layers", "Ctrl+S"),
                 cmd("run_race", "Yay Fiziği Yarışını Başlat", "Animasyon", "zap", "Space"),
+            ],
+        );
+
+        let tool = |id: &str, ic: &str, sc: &str, sep: bool| {
+            let mut m = HashMap::new();
+            m.insert("id".into(), UiValue::String(id.into()));
+            m.insert("icon".into(), UiValue::String(ic.into()));
+            m.insert("shortcut".into(), UiValue::String(sc.into()));
+            m.insert("separator".into(), UiValue::Bool(sep));
+            m
+        };
+        self.bindings.set_list(
+            "app.studio_tools",
+            vec![
+                tool("move", "move", "V", false),
+                tool("pencil", "pencil", "B", false),
+                tool("eraser", "eraser", "E", false),
+                tool("bucket", "bucket", "G", false),
+                tool("picker", "picker", "I", false),
+                tool("", "", "", true),
+                tool("rect", "rect", "R", false),
+                tool("line", "line", "L", false),
+                tool("mirror", "mirror", "M", false),
+                tool("grid", "grid", "H", false),
+            ],
+        );
+
+        let trk = |name: &str, col: Color, kfs: &str| {
+            let mut m = HashMap::new();
+            m.insert("name".into(), UiValue::String(name.into()));
+            m.insert("color".into(), UiValue::Color(col));
+            m.insert("keyframes".into(), UiValue::String(kfs.into()));
+            m
+        };
+        self.bindings.set_list(
+            "app.timeline_tracks",
+            vec![
+                trk("Konum X/Y", Color::hex(0x6D7AF2), "0, 28, 64, 112"),
+                trk("Ölçek Yay", Color::hex(0xDF6EA9), "12, 42, 86"),
+                trk("Pastel Opaklık", Color::hex(0x2FA378), "0, 42, 96, 120"),
             ],
         );
     }
@@ -496,6 +571,58 @@ impl ShowcaseApp {
             .collect();
         b.set_list("app.table_rows", rows);
 
+        // Stage 4 Studio & Game Engine bindings
+        b.set_str("app.active_tool", self.active_tool.clone());
+        b.set_color("app.brush_color", self.brush_color);
+        b.set_num("app.brush_size", self.brush_size as f64);
+        b.set(
+            "app.obj_pos",
+            UiValue::Tuple(vec![
+                UiValue::Number(self.obj_pos[0] as f64),
+                UiValue::Number(self.obj_pos[1] as f64),
+                UiValue::Number(self.obj_pos[2] as f64),
+            ]),
+        );
+        b.set(
+            "app.uv_offset",
+            UiValue::Tuple(vec![
+                UiValue::Number(self.uv_offset[0] as f64),
+                UiValue::Number(self.uv_offset[1] as f64),
+            ]),
+        );
+        b.set_str("app.active_layer", self.active_layer.clone());
+        let layer_list: Vec<HashMap<String, UiValue>> = self
+            .layers
+            .iter()
+            .map(|(id, name, vis, lock, op, col)| {
+                let mut m = HashMap::new();
+                m.insert("id".into(), UiValue::String(id.clone()));
+                m.insert("name".into(), UiValue::String(name.clone()));
+                m.insert("visible".into(), UiValue::Bool(*vis));
+                m.insert("locked".into(), UiValue::Bool(*lock));
+                m.insert("opacity".into(), UiValue::Number(*op as f64));
+                m.insert("color".into(), UiValue::Color(*col));
+                m
+            })
+            .collect();
+        b.set_list("app.layers", layer_list);
+        b.set_num("app.playhead", self.playhead as f64);
+        b.set_bool("app.playing", self.playing);
+        b.set_str("app.log_filter", self.log_filter.clone());
+        let log_list: Vec<HashMap<String, UiValue>> = self
+            .logs
+            .iter()
+            .map(|(lvl, t, src, msg)| {
+                let mut m = HashMap::new();
+                m.insert("level".into(), UiValue::String(lvl.clone()));
+                m.insert("time".into(), UiValue::String(t.clone()));
+                m.insert("source".into(), UiValue::String(src.clone()));
+                m.insert("message".into(), UiValue::String(msg.clone()));
+                m
+            })
+            .collect();
+        b.set_list("app.logs", log_list);
+
         b.set_num("app.slider_a", self.slider_a as f64);
         b.set_str("app.slider_a_lbl", format!("{}%", self.slider_a.round() as i32));
         b.set_num("app.slider_b", self.slider_b as f64);
@@ -588,7 +715,7 @@ impl ShowcaseApp {
             "app.win_close" => self.close_requested = true,
             "app.set_page" => {
                 if let Some(p) = act.arg_usize(0) {
-                    self.page = p.min(4);
+                    self.page = p.min(5);
                 }
             }
             "app.set_theme" => {
@@ -881,6 +1008,84 @@ impl ShowcaseApp {
                     self.code_content = s.to_string();
                 }
             }
+            "app.set_tool" => {
+                if let Some(t) = act.arg_str(0) {
+                    self.active_tool = t.to_string();
+                    self.logs.push((
+                        "info".into(),
+                        "00:14:18".into(),
+                        "[tool]".into(),
+                        format!("Araç seçildi: {t}"),
+                    ));
+                }
+            }
+            "app.set_brush_color" => {
+                if let Some(c) = act.args.first().and_then(UiValue::as_color) {
+                    self.brush_color = c;
+                }
+            }
+            "app.set_brush_size" => {
+                if let Some(v) = act.arg_f32(0) {
+                    self.brush_size = v;
+                }
+            }
+            "app.set_obj_pos" => {
+                if let Some(UiValue::Tuple(t)) = act.args.first() {
+                    if let (Some(x), Some(y), Some(z)) = (
+                        t.first().and_then(UiValue::as_f32),
+                        t.get(1).and_then(UiValue::as_f32),
+                        t.get(2).and_then(UiValue::as_f32),
+                    ) {
+                        self.obj_pos = [x, y, z];
+                    }
+                }
+            }
+            "app.set_uv_offset" => {
+                if let Some(UiValue::Tuple(t)) = act.args.first() {
+                    if let (Some(x), Some(y)) = (
+                        t.first().and_then(UiValue::as_f32),
+                        t.get(1).and_then(UiValue::as_f32),
+                    ) {
+                        self.uv_offset = [x, y];
+                    }
+                }
+            }
+            "app.select_layer" => {
+                if let Some(id) = act.arg_str(0) {
+                    self.active_layer = id.to_string();
+                }
+            }
+            "app.toggle_layer" => {
+                if let Some(UiValue::Tuple(t)) = act.args.first() {
+                    let id = t.first().and_then(UiValue::as_str).unwrap_or("");
+                    let op = t.get(1).and_then(UiValue::as_str).unwrap_or("");
+                    if let Some(idx) = self.layers.iter().position(|l| l.0 == id) {
+                        match op {
+                            "visible" => self.layers[idx].2 = !self.layers[idx].2,
+                            "locked" => self.layers[idx].3 = !self.layers[idx].3,
+                            "up" if idx > 0 => self.layers.swap(idx, idx - 1),
+                            "down" if idx + 1 < self.layers.len() => self.layers.swap(idx, idx + 1),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            "app.set_playhead" => {
+                if let Some(f) = act.arg_f32(0) {
+                    self.playhead = f.clamp(0.0, 120.0);
+                }
+            }
+            "app.toggle_play" => {
+                self.playing = !self.playing;
+            }
+            "app.set_log_filter" => {
+                if let Some(f) = act.arg_str(0) {
+                    self.log_filter = f.to_string();
+                }
+            }
+            "app.clear_logs" => {
+                self.logs.clear();
+            }
             "app.toast" => {
                 let kind = act.arg_str(0).unwrap_or("info").to_string();
                 let msg = act.arg_str(1).unwrap_or("Bildirim").to_string();
@@ -951,6 +1156,78 @@ impl ShowcaseApp {
         ];
 
         self.ui.render(painter, &self.shaders, |slot, vp, p| {
+            if slot == "studio_canvas" {
+                let is_dark = self.theme_id == 4;
+                let bg = if is_dark {
+                    Color::hex(0x161824)
+                } else {
+                    Color::hex(0xF6F6FC)
+                };
+                p.fill_rounded(vp, 0.0, bg);
+                let grid_col = if is_dark {
+                    Color::hexa(0xCAD3F514)
+                } else {
+                    Color::hexa(0x2B325216)
+                };
+                let step = 28.0;
+                let mut gx = vp.x + step;
+                while gx < vp.right() {
+                    p.line(Point::new(gx, vp.y), Point::new(gx, vp.bottom()), 1.0, grid_col);
+                    gx += step;
+                }
+                let mut gy = vp.y + step;
+                while gy < vp.bottom() {
+                    p.line(Point::new(vp.x, gy), Point::new(vp.right(), gy), 1.0, grid_col);
+                    gy += step;
+                }
+                let phase = (self.playhead / 120.0) * std::f32::consts::TAU;
+                let cx = vp.center().x + self.obj_pos[0] * 1.4 + phase.sin() * 14.0;
+                let cy = vp.center().y - self.obj_pos[1] * 1.4 + phase.cos() * 8.0;
+                let base_r = (36.0 + self.brush_size * 0.65).clamp(28.0, 96.0);
+
+                p.fill_rounded(
+                    Rect::new(cx - base_r * 1.45, cy - base_r * 1.45, base_r * 2.9, base_r * 2.9),
+                    base_r * 1.45,
+                    self.brush_color.with_alpha(if is_dark { 0.16 } else { 0.14 }),
+                );
+                if self.layers.get(1).is_none_or(|l| l.2) {
+                    let s2 = Rect::new(cx - base_r * 0.35, cy - base_r * 0.9, base_r * 1.25, base_r * 1.25);
+                    p.shadow(s2, 18.0, Shadow::elevation(16.0, 4.0, accent.with_alpha(0.24)));
+                    p.quad(s2)
+                        .gradient(Gradient::diagonal(accent, peach))
+                        .radius(18.0)
+                        .border(1.2, Color::WHITE.with_alpha(0.45))
+                        .draw();
+                }
+                if self.layers.first().is_none_or(|l| l.2) {
+                    let s1 = Rect::new(cx - base_r, cy - base_r * 0.55, base_r * 1.45, base_r * 1.45);
+                    p.shadow(s1, base_r * 0.42, Shadow::elevation(20.0, 6.0, self.brush_color.with_alpha(0.28)));
+                    p.quad(s1)
+                        .gradient(Gradient::diagonal(self.brush_color, sky))
+                        .radius(base_r * 0.42)
+                        .border(1.5, Color::WHITE.with_alpha(0.55))
+                        .draw();
+                }
+                p.line(Point::new(cx, cy), Point::new(cx + 44.0, cy), 2.0, Color::hex(0xDC5574));
+                p.line(Point::new(cx, cy), Point::new(cx, cy - 44.0), 2.0, mint);
+                p.fill_rounded(Rect::new(cx - 4.0, cy - 4.0, 8.0, 8.0), 4.0, Color::WHITE);
+                p.stroke_rounded(Rect::new(cx - 4.0, cy - 4.0, 8.0, 8.0), 4.0, Border::new(1.5, primary));
+
+                let hud = Rect::new(vp.x + 12.0, vp.y + 12.0, 214.0, 26.0);
+                p.quad(hud)
+                    .fill((if is_dark { Color::hex(0x1B1E2C) } else { Color::WHITE }).with_alpha(0.92))
+                    .border(1.0, border)
+                    .radius(8.0)
+                    .draw();
+                p.text_centered(
+                    &format!("Tuval · Araç: {} · F{:03}", self.active_tool, self.playhead.round() as i32),
+                    hud,
+                    10.8,
+                    text_soft,
+                    FontKind::Mono,
+                );
+                return;
+            }
             if slot != "spring_lab" {
                 return;
             }
@@ -1016,7 +1293,7 @@ impl ShowcaseApp {
         let silk = renderer.register_fragment_shader("pastel_silk", PASTEL_SILK_WGSL);
         self.shaders.insert("pastel_silk".into(), silk);
 
-        self.page = page.min(4);
+        self.page = page.min(5);
         self.modal_open = modal_open;
         self.drawer_open = drawer_open;
         self.select_open_preview = select_open;
@@ -1160,6 +1437,12 @@ impl TesseraApp for ShowcaseApp {
         // Step animation lab springs
         for s in &mut self.race_springs {
             anim |= s.step(ctx.dt);
+        }
+
+        // Advance timeline playhead if playing
+        if self.playing {
+            self.playhead = (self.playhead + ctx.dt * 36.0) % 120.0;
+            anim = true;
         }
 
         // Keep shader running smoothly on Animation Lab page

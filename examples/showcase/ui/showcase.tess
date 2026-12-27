@@ -59,13 +59,21 @@ window("Tessera Showcase") {
                 hover { color: theme.text }
                 on_click: app.set_page(3)
             }
-            button("Editör & Gezgin") {
-                w: 118, h: 30, padding: (0, 0), radius: 7, size: 12.2
+            button("Editör") {
+                w: 76, h: 30, padding: (0, 0), radius: 7, size: 12.0
                 color: theme.text_muted
                 active: app.page == 4
                 active_style { color: theme.text }
                 hover { color: theme.text }
                 on_click: app.set_page(4)
+            }
+            button("Stüdyo & Motor") {
+                w: 112, h: 30, padding: (0, 0), radius: 7, size: 12.0
+                color: theme.text_muted
+                active: app.page == 5
+                active_style { color: theme.text }
+                hover { color: theme.text }
+                on_click: app.set_page(5)
             }
         }
 
@@ -811,6 +819,116 @@ window("Tessera Showcase") {
                             text("main*") { size: 11.2, font: mono, color: theme.primary }
                             spacer()
                             text(app.editor_pos) { size: 11, font: mono, color: theme.text_muted }
+                        }
+                    }
+                }
+
+                // =================================================
+                // SAYFA 5: RESİM ÇİZME & OYUN MOTORU STÜDYOSU
+                // =================================================
+                if(app.page == 5) {
+                    col {
+                        h: 646
+                        gap: 12
+
+                        // Üst Stüdyo Alanı: Sol Toolbar + Orta Canlı GPU Tuval + Sağ Inspector (ColorPicker + PropertyGrid + LayerList)
+                        row {
+                            grow: 1
+                            gap: 12
+
+                            toolbar(app.active_tool) {
+                                w: 46
+                                direction: "vertical"
+                                items: app.studio_tools
+                                on_select: app.set_tool(value)
+                            }
+
+                            surface {
+                                grow: 1
+                                bg: theme.panel
+                                border: (1, theme.border)
+                                radius: 13
+                                clip: true
+                                viewport("studio_canvas") { grow: 1 }
+                            }
+
+                            col {
+                                w: 326
+                                gap: 8
+
+                                color_picker(app.brush_color) {
+                                    h: 184
+                                    on_change: app.set_brush_color(value)
+                                }
+
+                                property_grid("Dönüşüm & Fırça (Inspector)") {
+                                    icon: "sliders"
+                                    padding: (10, 7)
+                                    gap: 4
+                                    expanded: true
+                                    vec3(app.obj_pos) {
+                                        label: "Konum"
+                                        step: 0.5
+                                        on_change: app.set_obj_pos(value)
+                                    }
+                                    vec2(app.uv_offset) {
+                                        label: "UV Kayma"
+                                        step: 0.1
+                                        on_change: app.set_uv_offset(value)
+                                    }
+                                    scrub(app.brush_size) {
+                                        label: "Fırça Boyu"
+                                        min: 4, max: 96, step: 1, suffix: "px"
+                                        on_change: app.set_brush_size(value)
+                                    }
+                                }
+
+                                col {
+                                    grow: 1
+                                    bg: theme.panel
+                                    border: (1, theme.border)
+                                    radius: 11
+                                    padding: (8, 7)
+                                    gap: 4
+                                    row {
+                                        h: 20, padding: (6, 0), align: center
+                                        text("KATMANLAR & HİYERARŞİ") { size: 10.2, weight: bold, color: theme.text_muted }
+                                        spacer()
+                                        badge("4 katman") { h: 17, size: 9.5, bg: theme.primary_dim, color: theme.primary }
+                                    }
+                                    layer_list(app.active_layer) {
+                                        grow: 1
+                                        items: app.layers
+                                        on_select: app.select_layer(value)
+                                        on_toggle: app.toggle_layer(value)
+                                    }
+                                }
+                            }
+                        }
+
+                        // Alt Dock: Sol Timeline (Keyframe + Yay Eğrisi) + Sağ Konsol (Log View)
+                        row {
+                            h: 146
+                            gap: 12
+
+                            timeline(app.playhead) {
+                                grow: 1.25
+                                h: 146
+                                duration: 120
+                                playing: app.playing
+                                tracks: app.timeline_tracks
+                                on_change: app.set_playhead(value)
+                                on_toggle: app.toggle_play()
+                            }
+
+                            console {
+                                grow: 1
+                                h: 146
+                                items: app.logs
+                                filter: app.log_filter
+                                on_change: app.set_log_filter(value)
+                                on_close: app.clear_logs()
+                            }
                         }
                     }
                 }

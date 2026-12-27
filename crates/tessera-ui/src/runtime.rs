@@ -37,6 +37,13 @@ use crate::widgets_ext::{
     draw_spinner_widget, drawer_panel_rect, filter_select_options, format_stepper_value,
     line_col_to_cursor, select_popup_rect, stepper_rects, textarea_hit_test,
 };
+use crate::widgets_studio::{
+    color_picker_layout, console_hit_test, draw_color_picker, draw_console, draw_layer_list,
+    draw_property_grid_frame, draw_scrub, draw_timeline, draw_toolbar, draw_vec_input,
+    hsv_to_color, layer_list_hit_test, rgb_to_hsv, timeline_hit_test, toolbar_hit_test,
+    vec_field_rects, ColorPickerPart, ConsoleHit, LayerHit, TimelineHit, LAYER_ROW_H, LOG_ROW_H,
+    PROP_GRID_HEADER_H,
+};
 
 /// Spatial region exported to `tessera-window` for automatic `WM_NCHITTEST` classification
 /// (including Windows 11 Snap Layouts for native caption button roles).
@@ -142,6 +149,9 @@ pub struct TessRuntime {
     dragging_slider: Option<NodeId>,
     dragging_scrollbar: Option<NodeId>,
     dragging_splitter: Option<NodeId>,
+    dragging_color_picker: Option<(NodeId, ColorPickerPart)>,
+    dragging_scrub: Option<(NodeId, Option<usize>, f32, f32)>,
+    dragging_timeline: Option<NodeId>,
     hover_start: Instant,
     clock: f32,
     active_theme: Theme,
@@ -243,6 +253,9 @@ impl TessRuntime {
             dragging_slider: None,
             dragging_scrollbar: None,
             dragging_splitter: None,
+            dragging_color_picker: None,
+            dragging_scrub: None,
+            dragging_timeline: None,
             hover_start: Instant::now(),
             clock: 0.0,
             active_theme: *init_bindings.theme(),
@@ -300,7 +313,14 @@ impl TessRuntime {
                 }
             }
         }
-        if self.dragging_slider.is_some() || self.dragging_scrollbar.is_some() {
+        if self.dragging_scrub.is_some() {
+            return CursorIcon::EwResize;
+        }
+        if self.dragging_slider.is_some()
+            || self.dragging_scrollbar.is_some()
+            || self.dragging_color_picker.is_some()
+            || self.dragging_timeline.is_some()
+        {
             return CursorIcon::Grabbing;
         }
         if let Some(root_id) = self.tree.root {
@@ -324,6 +344,9 @@ impl TessRuntime {
         match &n.widget {
             WidgetKind::TextInput { .. } | WidgetKind::TextArea { .. } => CursorIcon::Text,
             WidgetKind::CodeView { editable: true, .. } => CursorIcon::Text,
+            WidgetKind::Scrub { .. }
+            | WidgetKind::Vec2Input { .. }
+            | WidgetKind::Vec3Input { .. } => CursorIcon::EwResize,
             WidgetKind::Slider { .. } => CursorIcon::Grab,
             WidgetKind::Custom { widget, .. } => widget.cursor_icon(),
             _ if n.is_interactive() => CursorIcon::Pointer,
@@ -631,6 +654,32 @@ impl TessRuntime {
                         }
                     }
                 }
+                if let Some((cp_id, part)) = self.dragging_color_picker {
+                    self.drag_color_picker_to(cp_id, part, pos, bindings, &mut actions);
+                    return (true, actions);
+                }
+                if let Some((sc_id, axis, start_x, start_val)) = self.dragging_scrub {
+                    self.drag_scrub_to(sc_id, axis, start_x, start_val, pos.x, bindings, &mut actions);
+                    return (true, actions);
+                }
+                if let Some(tl_id) = self.dragging_timeline {
+                    let hit = self.tree.get(tl_id).and_then(|n| {
+                        if let WidgetKind::Timeline { duration, .. } = n.widget {
+                            timeline_hit_test(n.rect, duration, pos)
+                        } else {
+                            None
+                        }
+                    });
+                    if let Some(TimelineHit::ScrubFrame(f)) = hit {
+                        if let Some(n) = self.tree.get_mut(tl_id) {
+                            if let WidgetKind::Timeline { frame, .. } = &mut n.widget {
+                                *frame = f;
+                            }
+                        }
+                        self.fire_node_change(tl_id, UiValue::Number(f as f64), bindings, &mut actions);
+                    }
+                    return (true, actions);
+                }
                 if let Some(sp_id) = self.dragging_splitter {
                     self.drag_splitter_to(sp_id, pos, bindings, &mut actions);
                     return (true, actions);
@@ -688,6 +737,9 @@ impl TessRuntime {
                 self.dragging_slider = None;
                 self.dragging_scrollbar = None;
                 self.dragging_splitter = None;
+                self.dragging_color_picker = None;
+                self.dragging_scrub = None;
+                self.dragging_timeline = None;
                 (false, actions)
             }
             PointerEvent::Pressed {
@@ -822,6 +874,15 @@ impl TessRuntime {
                             Table,
                             Tabs,
                             CodeView,
+                            ColorPicker,
+                            Scrub,
+                            Vec2,
+                            Vec3,
+                            LayerList,
+                            PropertyGrid,
+                            Timeline,
+                            Toolbar,
+                            Console,
                             Slider,
                             ToggleBool(bool),
                             Custom(Rect),
@@ -879,6 +940,15 @@ impl TessRuntime {
                                 WidgetKind::Table { .. } => PressAction::Table,
                                 WidgetKind::Tabs { .. } => PressAction::Tabs,
                                 WidgetKind::CodeView { .. } => PressAction::CodeView,
+                                WidgetKind::ColorPicker { .. } => PressAction::ColorPicker,
+                                WidgetKind::Scrub { .. } => PressAction::Scrub,
+                                WidgetKind::Vec2Input { .. } => PressAction::Vec2,
+                                WidgetKind::Vec3Input { .. } => PressAction::Vec3,
+                                WidgetKind::LayerList { .. } => PressAction::LayerList,
+                                WidgetKind::PropertyGrid { .. } => PressAction::PropertyGrid,
+                                WidgetKind::Timeline { .. } => PressAction::Timeline,
+                                WidgetKind::Toolbar { .. } => PressAction::Toolbar,
+                                WidgetKind::Console { .. } => PressAction::Console,
                                 WidgetKind::Slider { .. } => PressAction::Slider,
                                 WidgetKind::Toggle { checked, .. }
                                 | WidgetKind::Checkbox { checked, .. } => {
@@ -1212,6 +1282,205 @@ impl TessRuntime {
                                 }
                                 return (true, actions);
                             }
+                            PressAction::ColorPicker => {
+                                let info = self.tree.get(hit_id).and_then(|n| {
+                                    if let WidgetKind::ColorPicker { swatches, .. } = &n.widget {
+                                        Some((n.rect, swatches.clone()))
+                                    } else {
+                                        None
+                                    }
+                                });
+                                if let Some((r, swatches)) = info {
+                                    let lay = color_picker_layout(r, &swatches);
+                                    if lay.sv_rect.contains(position) {
+                                        self.dragging_color_picker = Some((hit_id, ColorPickerPart::Sv));
+                                        self.drag_color_picker_to(hit_id, ColorPickerPart::Sv, position, bindings, &mut actions);
+                                    } else if lay.hue_rect.inflate(3.0).contains(position) {
+                                        self.dragging_color_picker = Some((hit_id, ColorPickerPart::Hue));
+                                        self.drag_color_picker_to(hit_id, ColorPickerPart::Hue, position, bindings, &mut actions);
+                                    } else if lay.alpha_rect.inflate(3.0).contains(position) {
+                                        self.dragging_color_picker = Some((hit_id, ColorPickerPart::Alpha));
+                                        self.drag_color_picker_to(hit_id, ColorPickerPart::Alpha, position, bindings, &mut actions);
+                                    } else {
+                                        for (sr, sc) in lay.swatch_rects {
+                                            if sr.contains(position) {
+                                                let (nh, ns, nv) = rgb_to_hsv(sc);
+                                                if let Some(n) = self.tree.get_mut(hit_id) {
+                                                    if let WidgetKind::ColorPicker { color, h, s, v, a, .. } = &mut n.widget {
+                                                        *color = sc;
+                                                        *h = nh;
+                                                        *s = ns;
+                                                        *v = nv;
+                                                        *a = sc.a;
+                                                    }
+                                                }
+                                                self.fire_node_change(hit_id, UiValue::Color(sc), bindings, &mut actions);
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                return (true, actions);
+                            }
+                            PressAction::Scrub => {
+                                if let Some(n) = self.tree.get(hit_id) {
+                                    if let WidgetKind::Scrub { value, .. } = n.widget {
+                                        self.dragging_scrub = Some((hit_id, None, position.x, value));
+                                    }
+                                }
+                                return (true, actions);
+                            }
+                            PressAction::Vec2 => {
+                                if let Some(n) = self.tree.get(hit_id) {
+                                    if let WidgetKind::Vec2Input { label, values, .. } = &n.widget {
+                                        let fields = vec_field_rects(n.rect, label.is_some(), 2);
+                                        for (ax, fr) in fields.iter().enumerate() {
+                                            if fr.contains(position) {
+                                                self.dragging_scrub = Some((hit_id, Some(ax), position.x, values[ax]));
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                return (true, actions);
+                            }
+                            PressAction::Vec3 => {
+                                if let Some(n) = self.tree.get(hit_id) {
+                                    if let WidgetKind::Vec3Input { label, values, .. } = &n.widget {
+                                        let fields = vec_field_rects(n.rect, label.is_some(), 3);
+                                        for (ax, fr) in fields.iter().enumerate() {
+                                            if fr.contains(position) {
+                                                self.dragging_scrub = Some((hit_id, Some(ax), position.x, values[ax]));
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                return (true, actions);
+                            }
+                            PressAction::LayerList => {
+                                let hit = self.tree.get(hit_id).and_then(|n| {
+                                    if let WidgetKind::LayerList { items, scroll_y, .. } = &n.widget {
+                                        layer_list_hit_test(n.rect, items, *scroll_y, position)
+                                    } else {
+                                        None
+                                    }
+                                });
+                                match hit {
+                                    Some(LayerHit::Select(id_s)) => {
+                                        if let Some(n) = self.tree.get_mut(hit_id) {
+                                            if let WidgetKind::LayerList { selected, .. } = &mut n.widget {
+                                                *selected = id_s.clone();
+                                            }
+                                        }
+                                        self.fire_node_change(hit_id, UiValue::String(id_s), bindings, &mut actions);
+                                    }
+                                    Some(LayerHit::ToggleVisible(id_s)) => {
+                                        self.fire_node_toggle(
+                                            hit_id,
+                                            UiValue::Tuple(vec![UiValue::String(id_s), UiValue::String("visible".into())]),
+                                            bindings,
+                                            &mut actions,
+                                        );
+                                    }
+                                    Some(LayerHit::ToggleLock(id_s)) => {
+                                        self.fire_node_toggle(
+                                            hit_id,
+                                            UiValue::Tuple(vec![UiValue::String(id_s), UiValue::String("locked".into())]),
+                                            bindings,
+                                            &mut actions,
+                                        );
+                                    }
+                                    Some(LayerHit::MoveUp(id_s)) => {
+                                        self.fire_node_toggle(
+                                            hit_id,
+                                            UiValue::Tuple(vec![UiValue::String(id_s), UiValue::String("up".into())]),
+                                            bindings,
+                                            &mut actions,
+                                        );
+                                    }
+                                    Some(LayerHit::MoveDown(id_s)) => {
+                                        self.fire_node_toggle(
+                                            hit_id,
+                                            UiValue::Tuple(vec![UiValue::String(id_s), UiValue::String("down".into())]),
+                                            bindings,
+                                            &mut actions,
+                                        );
+                                    }
+                                    None => {}
+                                }
+                                return (true, actions);
+                            }
+                            PressAction::PropertyGrid => {
+                                if let Some(n) = self.tree.get_mut(hit_id) {
+                                    if position.y <= n.rect.y + PROP_GRID_HEADER_H {
+                                        if let WidgetKind::PropertyGrid { expanded, .. } = &mut n.widget {
+                                            *expanded = !*expanded;
+                                            self.layout_dirty = true;
+                                        }
+                                    }
+                                }
+                                return (true, actions);
+                            }
+                            PressAction::Timeline => {
+                                let hit = self.tree.get(hit_id).and_then(|n| {
+                                    if let WidgetKind::Timeline { duration, .. } = n.widget {
+                                        timeline_hit_test(n.rect, duration, position)
+                                    } else {
+                                        None
+                                    }
+                                });
+                                match hit {
+                                    Some(TimelineHit::TogglePlay) => {
+                                        self.fire_node_toggle(hit_id, UiValue::Bool(true), bindings, &mut actions);
+                                    }
+                                    Some(TimelineHit::ScrubFrame(f)) => {
+                                        self.dragging_timeline = Some(hit_id);
+                                        if let Some(n) = self.tree.get_mut(hit_id) {
+                                            if let WidgetKind::Timeline { frame, .. } = &mut n.widget {
+                                                *frame = f;
+                                            }
+                                        }
+                                        self.fire_node_change(hit_id, UiValue::Number(f as f64), bindings, &mut actions);
+                                    }
+                                    None => {}
+                                }
+                                return (true, actions);
+                            }
+                            PressAction::Toolbar => {
+                                let hit = self.tree.get(hit_id).and_then(|n| {
+                                    if let WidgetKind::Toolbar { vertical, items, .. } = &n.widget {
+                                        toolbar_hit_test(n.rect, *vertical, items, position)
+                                    } else {
+                                        None
+                                    }
+                                });
+                                if let Some(tool_id) = hit {
+                                    self.fire_node_change(hit_id, UiValue::String(tool_id), bindings, &mut actions);
+                                }
+                                return (true, actions);
+                            }
+                            PressAction::Console => {
+                                let hit = self
+                                    .tree
+                                    .get(hit_id)
+                                    .and_then(|n| console_hit_test(n.rect, position));
+                                match hit {
+                                    Some(ConsoleHit::Filter(lvl)) => {
+                                        if let Some(n) = self.tree.get_mut(hit_id) {
+                                            if let WidgetKind::Console { filter, .. } = &mut n.widget {
+                                                *filter = lvl.clone();
+                                            }
+                                        }
+                                        self.fire_node_change(hit_id, UiValue::String(lvl), bindings, &mut actions);
+                                    }
+                                    Some(ConsoleHit::Clear) => {
+                                        self.fire_node_close(hit_id, bindings, &mut actions);
+                                    }
+                                    None => {}
+                                }
+                                return (true, actions);
+                            }
                             PressAction::Slider => {
                                 self.focused = Some(hit_id);
                                 self.focus_visible = false;
@@ -1268,6 +1537,9 @@ impl TessRuntime {
                 self.dragging_slider = None;
                 self.dragging_scrollbar = None;
                 self.dragging_splitter = None;
+                self.dragging_color_picker = None;
+                self.dragging_scrub = None;
+                self.dragging_timeline = None;
                 let Some(pid) = self.pressed.take() else {
                     return (false, actions);
                 };
@@ -1298,6 +1570,15 @@ impl TessRuntime {
                             | WidgetKind::Table { .. }
                             | WidgetKind::Tabs { .. }
                             | WidgetKind::CodeView { .. }
+                            | WidgetKind::ColorPicker { .. }
+                            | WidgetKind::Scrub { .. }
+                            | WidgetKind::Vec2Input { .. }
+                            | WidgetKind::Vec3Input { .. }
+                            | WidgetKind::LayerList { .. }
+                            | WidgetKind::PropertyGrid { .. }
+                            | WidgetKind::Timeline { .. }
+                            | WidgetKind::Toolbar { .. }
+                            | WidgetKind::Console { .. }
                     );
                     if !node.style.disabled && is_click_widget && node.rect.contains(position) {
                         if let Some(expr) = node.on_click.clone() {
@@ -1345,6 +1626,23 @@ impl TessRuntime {
                                 let lines = value.split('\n').count().max(1) as f32;
                                 let content_h = lines * CODE_LINE_H + 16.0;
                                 let max_s = (content_h - n.rect.height).max(0.0);
+                                if max_s > 0.5 {
+                                    *scroll_y = (*scroll_y - delta_y * 1.2).clamp(0.0, max_s);
+                                    return (true, actions);
+                                }
+                            }
+                            WidgetKind::LayerList { items, scroll_y, .. } => {
+                                let content_h = items.len() as f32 * LAYER_ROW_H + 8.0;
+                                let max_s = (content_h - n.rect.height).max(0.0);
+                                if max_s > 0.5 {
+                                    *scroll_y = (*scroll_y - delta_y * 1.2).clamp(0.0, max_s);
+                                    return (true, actions);
+                                }
+                            }
+                            WidgetKind::Console { items, scroll_y, .. } => {
+                                let content_h = items.len() as f32 * LOG_ROW_H + 8.0;
+                                let body_h = (n.rect.height - 32.0).max(1.0);
+                                let max_s = (content_h - body_h).max(0.0);
                                 if max_s > 0.5 {
                                     *scroll_y = (*scroll_y - delta_y * 1.2).clamp(0.0, max_s);
                                     return (true, actions);
@@ -1979,6 +2277,102 @@ impl TessRuntime {
         let scope = n.scope;
         if let Some(expr) = on_add {
             self.execute_event_expr(&expr, scope, bindings, None, actions);
+        }
+    }
+
+    fn drag_color_picker_to(
+        &mut self,
+        id: NodeId,
+        part: ColorPickerPart,
+        pos: Point,
+        bindings: &Bindings,
+        actions: &mut Vec<ActionEvent>,
+    ) {
+        let next_col = {
+            let Some(n) = self.tree.get_mut(id) else {
+                return;
+            };
+            let r = n.rect;
+            let WidgetKind::ColorPicker {
+                color,
+                h,
+                s,
+                v,
+                a,
+                swatches,
+            } = &mut n.widget
+            else {
+                return;
+            };
+            let lay = color_picker_layout(r, swatches);
+            match part {
+                ColorPickerPart::Sv => {
+                    *s = ((pos.x - lay.sv_rect.x) / lay.sv_rect.width.max(1.0)).clamp(0.0, 1.0);
+                    *v = (1.0 - (pos.y - lay.sv_rect.y) / lay.sv_rect.height.max(1.0)).clamp(0.0, 1.0);
+                }
+                ColorPickerPart::Hue => {
+                    *h = (((pos.x - lay.hue_rect.x) / lay.hue_rect.width.max(1.0)).clamp(0.0, 1.0)) * 359.5;
+                }
+                ColorPickerPart::Alpha => {
+                    *a = ((pos.x - lay.alpha_rect.x) / lay.alpha_rect.width.max(1.0)).clamp(0.0, 1.0);
+                }
+            }
+            *color = hsv_to_color(*h, *s, *v, *a);
+            *color
+        };
+        self.fire_node_change(id, UiValue::Color(next_col), bindings, actions);
+    }
+
+    fn drag_scrub_to(
+        &mut self,
+        id: NodeId,
+        axis: Option<usize>,
+        start_x: f32,
+        start_val: f32,
+        cursor_x: f32,
+        bindings: &Bindings,
+        actions: &mut Vec<ActionEvent>,
+    ) {
+        let dx = cursor_x - start_x;
+        let mult = if self.modifiers.shift { 0.2 } else { 1.0 };
+        let emitted = {
+            let Some(n) = self.tree.get_mut(id) else {
+                return;
+            };
+            match &mut n.widget {
+                WidgetKind::Scrub {
+                    value,
+                    min,
+                    max,
+                    step,
+                    ..
+                } => {
+                    let delta = (dx * 0.25) * (*step).max(0.05) * mult;
+                    *value = (start_val + delta).clamp(*min, *max);
+                    Some(UiValue::Number(*value as f64))
+                }
+                WidgetKind::Vec2Input { values, step, .. } => {
+                    let ax = axis.unwrap_or(0).min(1);
+                    values[ax] = start_val + (dx * 0.25) * (*step).max(0.05) * mult;
+                    Some(UiValue::Tuple(vec![
+                        UiValue::Number(values[0] as f64),
+                        UiValue::Number(values[1] as f64),
+                    ]))
+                }
+                WidgetKind::Vec3Input { values, step, .. } => {
+                    let ax = axis.unwrap_or(0).min(2);
+                    values[ax] = start_val + (dx * 0.25) * (*step).max(0.05) * mult;
+                    Some(UiValue::Tuple(vec![
+                        UiValue::Number(values[0] as f64),
+                        UiValue::Number(values[1] as f64),
+                        UiValue::Number(values[2] as f64),
+                    ]))
+                }
+                _ => None,
+            }
+        };
+        if let Some(val) = emitted {
+            self.fire_node_change(id, val, bindings, actions);
         }
     }
 
@@ -3123,6 +3517,18 @@ impl TessRuntime {
                         (bounds.height - top_off).max(0.0),
                     )
                 }
+                WidgetKind::PropertyGrid { expanded, .. } => {
+                    if *expanded {
+                        Rect::new(
+                            bounds.x,
+                            bounds.y + PROP_GRID_HEADER_H,
+                            bounds.width,
+                            (bounds.height - PROP_GRID_HEADER_H).max(0.0),
+                        )
+                    } else {
+                        Rect::new(bounds.x, bounds.y + PROP_GRID_HEADER_H, bounds.width, 0.0)
+                    }
+                }
                 _ => bounds,
             };
             (
@@ -3496,7 +3902,29 @@ impl TessRuntime {
             WidgetKind::Select { .. } => 36.0,
             WidgetKind::Breadcrumb { .. } => 30.0,
             WidgetKind::Tabs { .. } => 36.0,
-            WidgetKind::TreeView { .. } | WidgetKind::Table { .. } | WidgetKind::CodeView { .. } => 180.0,
+            WidgetKind::TreeView { .. }
+            | WidgetKind::Table { .. }
+            | WidgetKind::CodeView { .. }
+            | WidgetKind::LayerList { .. }
+            | WidgetKind::Console { .. } => 180.0,
+            WidgetKind::ColorPicker { .. } => 228.0,
+            WidgetKind::Scrub { .. } | WidgetKind::Vec2Input { .. } | WidgetKind::Vec3Input { .. } => 30.0,
+            WidgetKind::Timeline { .. } => 156.0,
+            WidgetKind::PropertyGrid { expanded, .. } => {
+                if !*expanded {
+                    PROP_GRID_HEADER_H
+                } else {
+                    let kids = self.tree.visual_children(id);
+                    let sum: f32 = kids
+                        .iter()
+                        .map(|&c| self.estimate_height(c, inner_w, measurer))
+                        .sum();
+                    PROP_GRID_HEADER_H
+                        + sum
+                        + n.layout.gap * kids.len().saturating_sub(1) as f32
+                        + n.layout.pad_y * 2.0
+                }
+            }
             WidgetKind::Callout { description, .. } => {
                 let desc_w = (avail_w - 64.0).max(80.0);
                 let desc_h = description
@@ -4436,6 +4864,15 @@ impl TessRuntime {
                 | WidgetKind::Table { .. }
                 | WidgetKind::Tabs { .. }
                 | WidgetKind::CodeView { .. }
+                | WidgetKind::ColorPicker { .. }
+                | WidgetKind::Scrub { .. }
+                | WidgetKind::Vec2Input { .. }
+                | WidgetKind::Vec3Input { .. }
+                | WidgetKind::LayerList { .. }
+                | WidgetKind::PropertyGrid { .. }
+                | WidgetKind::Timeline { .. }
+                | WidgetKind::Toolbar { .. }
+                | WidgetKind::Console { .. }
         );
         if !skip_bg && (bg.a > 0.002 || (node.style.border_width > 0.0 && border_col.a > 0.002)) {
             let mut q = painter.quad(rect);
@@ -5662,6 +6099,161 @@ impl TessRuntime {
                     node_alpha,
                 );
             }
+            WidgetKind::ColorPicker {
+                h,
+                s,
+                v,
+                a,
+                swatches,
+                ..
+            } => {
+                draw_color_picker(
+                    painter,
+                    rect,
+                    *h,
+                    *s,
+                    *v,
+                    *a,
+                    swatches,
+                    &self.active_theme,
+                    node_alpha,
+                );
+            }
+            WidgetKind::Scrub {
+                label,
+                value,
+                min,
+                max,
+                suffix,
+                ..
+            } => {
+                let dragging = matches!(self.dragging_scrub, Some((sid, _, _, _)) if sid == id);
+                draw_scrub(
+                    painter,
+                    rect,
+                    label.as_deref(),
+                    *value,
+                    *min,
+                    *max,
+                    suffix.as_deref(),
+                    dragging,
+                    self.hovered == Some(id),
+                    &self.active_theme,
+                    node_alpha,
+                );
+            }
+            WidgetKind::Vec2Input { label, values, .. } => {
+                let active_ax = match self.dragging_scrub {
+                    Some((sid, ax, _, _)) if sid == id => ax,
+                    _ => None,
+                };
+                draw_vec_input(
+                    painter,
+                    rect,
+                    label.as_deref(),
+                    values,
+                    active_ax,
+                    self.cursor,
+                    &self.active_theme,
+                    node_alpha,
+                );
+            }
+            WidgetKind::Vec3Input { label, values, .. } => {
+                let active_ax = match self.dragging_scrub {
+                    Some((sid, ax, _, _)) if sid == id => ax,
+                    _ => None,
+                };
+                draw_vec_input(
+                    painter,
+                    rect,
+                    label.as_deref(),
+                    values,
+                    active_ax,
+                    self.cursor,
+                    &self.active_theme,
+                    node_alpha,
+                );
+            }
+            WidgetKind::LayerList {
+                selected,
+                items,
+                scroll_y,
+            } => {
+                draw_layer_list(
+                    painter,
+                    rect,
+                    selected,
+                    items,
+                    *scroll_y,
+                    self.cursor,
+                    &self.active_theme,
+                    node_alpha,
+                );
+            }
+            WidgetKind::PropertyGrid {
+                title,
+                icon,
+                expanded,
+            } => {
+                draw_property_grid_frame(
+                    painter,
+                    rect,
+                    title,
+                    icon.as_deref(),
+                    *expanded,
+                    self.cursor,
+                    &self.active_theme,
+                    node_alpha,
+                );
+            }
+            WidgetKind::Timeline {
+                frame,
+                duration,
+                playing,
+                tracks,
+            } => {
+                draw_timeline(
+                    painter,
+                    rect,
+                    *frame,
+                    *duration,
+                    *playing,
+                    tracks,
+                    &self.active_theme,
+                    node_alpha,
+                );
+            }
+            WidgetKind::Toolbar {
+                active_id,
+                vertical,
+                items,
+            } => {
+                draw_toolbar(
+                    painter,
+                    rect,
+                    active_id,
+                    *vertical,
+                    items,
+                    self.cursor,
+                    &self.active_theme,
+                    node_alpha,
+                );
+            }
+            WidgetKind::Console {
+                items,
+                filter,
+                scroll_y,
+            } => {
+                draw_console(
+                    painter,
+                    rect,
+                    items,
+                    filter,
+                    *scroll_y,
+                    &self.active_theme,
+                    node_alpha,
+                );
+            }
             WidgetKind::Viewport { name } => {
                 painter.push_clip(rect);
                 viewport_painter(name, rect, painter);
@@ -5673,6 +6265,11 @@ impl TessRuntime {
                 painter.pop_clip();
             }
             _ => {}
+        }
+
+        // Skip rendering children of a collapsed `PropertyGrid`
+        if matches!(node.widget, WidgetKind::PropertyGrid { expanded: false, .. }) {
+            return;
         }
 
         // Render children with clip + CPU scroll culling + inherited offset/opacity

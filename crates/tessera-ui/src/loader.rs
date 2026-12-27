@@ -16,12 +16,14 @@ use tessera_render::FontKind;
 
 use crate::anim_state::ControlAnim;
 use crate::tree::{
-    AlignKind, AnchorKind, BindingTarget, CommandItem, CrumbItem, LayoutStyle, MenuItem, NodeId,
-    PropBinding, ScopeId, SelectOption, ShaderSpec, StyleOverrides, TabItem, TableColumn, TableRow,
-    TreeItem, UiNode, UiTree, VisualStyle, WidgetKind,
+    AlignKind, AnchorKind, BindingTarget, CommandItem, CrumbItem, LayerItem, LayoutStyle, LogEntry,
+    MenuItem, NodeId, PropBinding, ScopeId, SelectOption, ShaderSpec, StyleOverrides, TabItem,
+    TableColumn, TableRow, TimelineTrack, ToolItem, TreeItem, UiNode, UiTree, VisualStyle,
+    WidgetKind,
 };
 use crate::value::{parse_hex_color, Bindings, UiValue};
 use crate::widget::WidgetRegistry;
+use crate::widgets_studio::rgb_to_hsv;
 
 /// Reusable `.tess` component definition collected from top-level `component` declarations.
 #[derive(Debug, Clone)]
@@ -1203,6 +1205,7 @@ fn is_layout_property(name: &str) -> bool {
             | "anchor_pos"
             | "ratio"
             | "direction"
+            | "expanded"
     )
 }
 
@@ -1695,6 +1698,91 @@ fn initial_widget(
             style.fg = th_color(bindings, "theme.text_soft", Color::hex(0x525A78));
             WidgetKind::Row
         }
+        "color_picker" => {
+            layout.h = Some(228.0);
+            let c = th_color(bindings, "theme.primary", Color::hex(0x6D7AF2));
+            let (h, s, v) = rgb_to_hsv(c);
+            WidgetKind::ColorPicker {
+                color: c,
+                h,
+                s,
+                v,
+                a: c.a,
+                swatches: Vec::new(),
+            }
+        }
+        "scrub" => {
+            layout.h = Some(30.0);
+            WidgetKind::Scrub {
+                label: None,
+                value: 0.0,
+                min: -100000.0,
+                max: 100000.0,
+                step: 0.5,
+                suffix: None,
+            }
+        }
+        "vec2" => {
+            layout.h = Some(30.0);
+            WidgetKind::Vec2Input {
+                label: None,
+                values: [0.0, 0.0],
+                step: 0.25,
+                suffix: None,
+            }
+        }
+        "vec3" => {
+            layout.h = Some(30.0);
+            WidgetKind::Vec3Input {
+                label: None,
+                values: [0.0, 0.0, 0.0],
+                step: 0.25,
+                suffix: None,
+            }
+        }
+        "layer_list" => {
+            layout.grow = 1.0;
+            WidgetKind::LayerList {
+                selected: String::new(),
+                items: Vec::new(),
+                scroll_y: 0.0,
+            }
+        }
+        "property_grid" => {
+            layout.pad_x = 12.0;
+            layout.pad_y = 10.0;
+            layout.gap = 6.0;
+            WidgetKind::PropertyGrid {
+                title: "Özellikler".to_string(),
+                icon: None,
+                expanded: true,
+            }
+        }
+        "timeline" => {
+            layout.h = Some(156.0);
+            WidgetKind::Timeline {
+                frame: 0.0,
+                duration: 120.0,
+                playing: false,
+                tracks: Vec::new(),
+            }
+        }
+        "toolbar" => {
+            layout.w = Some(46.0);
+            WidgetKind::Toolbar {
+                active_id: String::new(),
+                vertical: true,
+                items: Vec::new(),
+            }
+        }
+        "console" | "log_view" => {
+            layout.grow = 1.0;
+            WidgetKind::Console {
+                items: Vec::new(),
+                filter: "all".to_string(),
+                scroll_y: 0.0,
+            }
+        }
         _ => WidgetKind::Surface,
     }
 }
@@ -1984,6 +2072,53 @@ fn apply_primary_arg(widget: &mut WidgetKind, v: &UiValue) {
                 *cursor = (*cursor).min(len);
             }
         }
+        WidgetKind::ColorPicker {
+            color,
+            h,
+            s,
+            v: val,
+            a,
+            ..
+        } => {
+            if let Some(c) = v.as_color() {
+                if *color != c {
+                    let (nh, ns, nv) = rgb_to_hsv(c);
+                    *color = c;
+                    *h = nh;
+                    *s = ns;
+                    *val = nv;
+                    *a = c.a;
+                }
+            }
+        }
+        WidgetKind::Scrub { value, .. } => *value = v.as_f32().unwrap_or(0.0),
+        WidgetKind::Vec2Input { values, .. } => {
+            if let UiValue::Tuple(t) = v {
+                if let Some(x) = t.first().and_then(UiValue::as_f32) {
+                    values[0] = x;
+                }
+                if let Some(y) = t.get(1).and_then(UiValue::as_f32) {
+                    values[1] = y;
+                }
+            }
+        }
+        WidgetKind::Vec3Input { values, .. } => {
+            if let UiValue::Tuple(t) = v {
+                if let Some(x) = t.first().and_then(UiValue::as_f32) {
+                    values[0] = x;
+                }
+                if let Some(y) = t.get(1).and_then(UiValue::as_f32) {
+                    values[1] = y;
+                }
+                if let Some(z) = t.get(2).and_then(UiValue::as_f32) {
+                    values[2] = z;
+                }
+            }
+        }
+        WidgetKind::LayerList { selected, .. } => *selected = v.to_display_string(),
+        WidgetKind::PropertyGrid { title, .. } => *title = v.to_display_string(),
+        WidgetKind::Timeline { frame, .. } => *frame = v.as_f32().unwrap_or(0.0),
+        WidgetKind::Toolbar { active_id, .. } => *active_id = v.to_display_string(),
         WidgetKind::Drawer { title, .. } | WidgetKind::Dialog { title, .. } => {
             let s = v.to_display_string();
             *title = if s.is_empty() { None } else { Some(s) };
@@ -2109,7 +2244,8 @@ fn apply_property(n: &mut UiNode, name: &str, v: &UiValue) {
                 WidgetKind::Button { icon, .. }
                 | WidgetKind::TextInput { icon, .. }
                 | WidgetKind::Chip { icon, .. }
-                | WidgetKind::Callout { icon, .. } => *icon = opt,
+                | WidgetKind::Callout { icon, .. }
+                | WidgetKind::PropertyGrid { icon, .. } => *icon = opt,
                 _ => {}
             }
         }
@@ -2149,9 +2285,14 @@ fn apply_property(n: &mut UiNode, name: &str, v: &UiValue) {
             }
         }
         "suffix" => {
-            if let WidgetKind::Stepper { suffix, .. } = &mut n.widget {
-                let s = v.to_display_string();
-                *suffix = if s.is_empty() { None } else { Some(s) };
+            let s = v.to_display_string();
+            let opt = if s.is_empty() { None } else { Some(s) };
+            match &mut n.widget {
+                WidgetKind::Stepper { suffix, .. }
+                | WidgetKind::Scrub { suffix, .. }
+                | WidgetKind::Vec2Input { suffix, .. }
+                | WidgetKind::Vec3Input { suffix, .. } => *suffix = opt,
+                _ => {}
             }
         }
         "searchable" => {
@@ -2359,8 +2500,164 @@ fn apply_property(n: &mut UiNode, name: &str, v: &UiValue) {
                             })
                             .collect();
                     }
+                    WidgetKind::LayerList { items, .. } => {
+                        *items = list
+                            .iter()
+                            .enumerate()
+                            .map(|(i, m)| {
+                                let name = m
+                                    .get("name")
+                                    .or_else(|| m.get("label"))
+                                    .map(UiValue::to_display_string)
+                                    .unwrap_or_else(|| format!("Katman {}", i + 1));
+                                let id = m
+                                    .get("id")
+                                    .map(UiValue::to_display_string)
+                                    .unwrap_or_else(|| name.clone());
+                                let visible = m.get("visible").map(UiValue::as_bool).unwrap_or(true);
+                                let locked = m.get("locked").is_some_and(UiValue::as_bool);
+                                let opacity = m
+                                    .get("opacity")
+                                    .and_then(UiValue::as_f32)
+                                    .unwrap_or(1.0)
+                                    .clamp(0.0, 1.0);
+                                let color = m.get("color").and_then(UiValue::as_color);
+                                let icon = m
+                                    .get("icon")
+                                    .map(UiValue::to_display_string)
+                                    .filter(|s| !s.is_empty());
+                                LayerItem {
+                                    id,
+                                    name,
+                                    visible,
+                                    locked,
+                                    opacity,
+                                    color,
+                                    icon,
+                                }
+                            })
+                            .collect();
+                    }
+                    WidgetKind::Toolbar { items, .. } => {
+                        *items = list
+                            .iter()
+                            .map(|m| {
+                                let separator = m.get("separator").is_some_and(UiValue::as_bool);
+                                let id = m
+                                    .get("id")
+                                    .map(UiValue::to_display_string)
+                                    .unwrap_or_default();
+                                let icon = m
+                                    .get("icon")
+                                    .map(UiValue::to_display_string)
+                                    .unwrap_or_else(|| id.clone());
+                                let tooltip = m
+                                    .get("tooltip")
+                                    .map(UiValue::to_display_string)
+                                    .filter(|s| !s.is_empty());
+                                let shortcut = m
+                                    .get("shortcut")
+                                    .map(UiValue::to_display_string)
+                                    .filter(|s| !s.is_empty());
+                                ToolItem {
+                                    id,
+                                    icon,
+                                    tooltip,
+                                    shortcut,
+                                    separator,
+                                }
+                            })
+                            .collect();
+                    }
+                    WidgetKind::Console { items, .. } => {
+                        *items = list
+                            .iter()
+                            .map(|m| {
+                                let level = m
+                                    .get("level")
+                                    .map(UiValue::to_display_string)
+                                    .unwrap_or_else(|| "info".to_string());
+                                let time = m
+                                    .get("time")
+                                    .map(UiValue::to_display_string)
+                                    .unwrap_or_default();
+                                let source = m
+                                    .get("source")
+                                    .map(UiValue::to_display_string)
+                                    .filter(|s| !s.is_empty());
+                                let message = m
+                                    .get("message")
+                                    .map(UiValue::to_display_string)
+                                    .unwrap_or_default();
+                                LogEntry {
+                                    level,
+                                    time,
+                                    source,
+                                    message,
+                                }
+                            })
+                            .collect();
+                    }
                     _ => {}
                 }
+            }
+        }
+        "tracks" => {
+            if let (WidgetKind::Timeline { tracks, .. }, UiValue::List(list)) = (&mut n.widget, v) {
+                *tracks = list
+                    .iter()
+                    .map(|m| {
+                        let name = m
+                            .get("name")
+                            .map(UiValue::to_display_string)
+                            .unwrap_or_default();
+                        let color = m
+                            .get("color")
+                            .and_then(UiValue::as_color)
+                            .unwrap_or(Color::hex(0x6D7AF2));
+                        let kf_str = m
+                            .get("keyframes")
+                            .map(UiValue::to_display_string)
+                            .unwrap_or_default();
+                        let keyframes = kf_str
+                            .split(',')
+                            .filter_map(|s| s.trim().parse::<f32>().ok())
+                            .collect();
+                        TimelineTrack {
+                            name,
+                            color,
+                            keyframes,
+                        }
+                    })
+                    .collect();
+            }
+        }
+        "swatches" => {
+            if let (WidgetKind::ColorPicker { swatches, .. }, UiValue::List(list)) = (&mut n.widget, v) {
+                *swatches = list
+                    .iter()
+                    .filter_map(|m| m.get("color").and_then(UiValue::as_color))
+                    .collect();
+            }
+        }
+        "duration" => {
+            if let WidgetKind::Timeline { duration, .. } = &mut n.widget {
+                *duration = v.as_f32().unwrap_or(120.0).max(1.0);
+            }
+        }
+        "playing" => {
+            if let WidgetKind::Timeline { playing, .. } = &mut n.widget {
+                *playing = v.as_bool();
+            }
+        }
+        "expanded" => {
+            if let WidgetKind::PropertyGrid { expanded, .. } = &mut n.widget {
+                *expanded = v.as_bool();
+            }
+        }
+        "filter" => {
+            if let WidgetKind::Console { filter, .. } = &mut n.widget {
+                *filter = v.to_display_string();
             }
         }
         "columns" => {
@@ -2423,8 +2720,11 @@ fn apply_property(n: &mut UiNode, name: &str, v: &UiValue) {
             }
         }
         "direction" => {
-            if let WidgetKind::SplitPane { vertical, .. } = &mut n.widget {
-                *vertical = matches!(v.as_str(), Some("vertical") | Some("v"));
+            let is_vert = matches!(v.as_str(), Some("vertical") | Some("v"));
+            match &mut n.widget {
+                WidgetKind::SplitPane { vertical, .. } => *vertical = is_vert,
+                WidgetKind::Toolbar { vertical, .. } => *vertical = is_vert,
+                _ => {}
             }
         }
         "ratio" => {
@@ -2609,7 +2909,10 @@ fn apply_property(n: &mut UiNode, name: &str, v: &UiValue) {
                 | WidgetKind::Slider { label, .. }
                 | WidgetKind::Progress { label, .. }
                 | WidgetKind::Stepper { label, .. }
-                | WidgetKind::Spinner { label, .. } => *label = s,
+                | WidgetKind::Spinner { label, .. }
+                | WidgetKind::Scrub { label, .. }
+                | WidgetKind::Vec2Input { label, .. }
+                | WidgetKind::Vec3Input { label, .. } => *label = s,
                 _ => {}
             }
         }
@@ -2627,7 +2930,8 @@ fn apply_property(n: &mut UiNode, name: &str, v: &UiValue) {
                 WidgetKind::Slider { min, .. }
                 | WidgetKind::Progress { min, .. }
                 | WidgetKind::RingProgress { min, .. }
-                | WidgetKind::Stepper { min, .. } => *min = m,
+                | WidgetKind::Stepper { min, .. }
+                | WidgetKind::Scrub { min, .. } => *min = m,
                 _ => {}
             }
         }
@@ -2637,7 +2941,8 @@ fn apply_property(n: &mut UiNode, name: &str, v: &UiValue) {
                 WidgetKind::Slider { max, .. }
                 | WidgetKind::Progress { max, .. }
                 | WidgetKind::RingProgress { max, .. }
-                | WidgetKind::Stepper { max, .. } => *max = m,
+                | WidgetKind::Stepper { max, .. }
+                | WidgetKind::Scrub { max, .. } => *max = m,
                 _ => {}
             }
         }
@@ -2652,7 +2957,11 @@ fn apply_property(n: &mut UiNode, name: &str, v: &UiValue) {
         "step" => {
             let st = v.as_f32().unwrap_or(0.01);
             match &mut n.widget {
-                WidgetKind::Slider { step, .. } | WidgetKind::Stepper { step, .. } => *step = st,
+                WidgetKind::Slider { step, .. }
+                | WidgetKind::Stepper { step, .. }
+                | WidgetKind::Scrub { step, .. }
+                | WidgetKind::Vec2Input { step, .. }
+                | WidgetKind::Vec3Input { step, .. } => *step = st,
                 _ => {}
             }
         }

@@ -1,0 +1,1123 @@
+//! Drawing program & game engine studio widget helpers:
+//! `color_picker` (HSV + swatches), `scrub`/`vec2`/`vec3`, `layer_list`,
+//! `property_grid`, `timeline` (keyframes + curve preview), `toolbar`, and `console`.
+
+use tessera_core::{Border, Color, Gradient, Point, Rect, Shadow};
+use tessera_render::{FontKind, Painter};
+use tessera_theme::Theme;
+
+use crate::icons::draw_named_icon;
+use crate::tree::{LayerItem, LogEntry, TimelineTrack, ToolItem};
+
+pub const LAYER_ROW_H: f32 = 34.0;
+pub const LOG_ROW_H: f32 = 24.0;
+pub const PROP_GRID_HEADER_H: f32 = 32.0;
+
+pub const DEFAULT_PASTEL_SWATCHES: [u32; 8] = [
+    0x6D7AF2, // Pastel Periwinkle
+    0xDF6EA9, // Pastel Blossom
+    0x2FA378, // Pastel Mint
+    0xE88246, // Pastel Peach
+    0x2C9AD4, // Pastel Sky
+    0x9B7BF2, // Pastel Lilac
+    0xE5B24C, // Pastel Honey
+    0xDC5574, // Pastel Berry
+];
+
+pub fn rgb_to_hsv(c: Color) -> (f32, f32, f32) {
+    let max = c.r.max(c.g).max(c.b);
+    let min = c.r.min(c.g).min(c.b);
+    let d = max - min;
+    let h = if d < 1e-5 {
+        0.0
+    } else if (max - c.r).abs() < 1e-5 {
+        60.0 * (((c.g - c.b) / d).rem_euclid(6.0))
+    } else if (max - c.g).abs() < 1e-5 {
+        60.0 * ((c.b - c.r) / d + 2.0)
+    } else {
+        60.0 * ((c.r - c.g) / d + 4.0)
+    };
+    let s = if max < 1e-5 { 0.0 } else { d / max };
+    (h.clamp(0.0, 360.0), s.clamp(0.0, 1.0), max.clamp(0.0, 1.0))
+}
+
+pub fn hsv_to_color(h: f32, s: f32, v: f32, a: f32) -> Color {
+    let h = h.rem_euclid(360.0);
+    let s = s.clamp(0.0, 1.0);
+    let v = v.clamp(0.0, 1.0);
+    let c = v * s;
+    let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
+    let m = v - c;
+    let (r, g, b) = match h {
+        h if h < 60.0 => (c, x, 0.0),
+        h if h < 120.0 => (x, c, 0.0),
+        h if h < 180.0 => (0.0, c, x),
+        h if h < 240.0 => (0.0, x, c),
+        h if h < 300.0 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    Color::rgba(r + m, g + m, b + m, a.clamp(0.0, 1.0))
+}
+
+pub struct ColorPickerLayout {
+    pub sv_rect: Rect,
+    pub hue_rect: Rect,
+    pub alpha_rect: Rect,
+    pub readout_rect: Rect,
+    pub swatch_rects: Vec<(Rect, Color)>,
+}
+
+pub fn color_picker_layout(rect: Rect, swatches: &[Color]) -> ColorPickerLayout {
+    let inner = rect.inset(10.0);
+    let sv_h = (inner.height - 96.0).clamp(62.0, 150.0);
+    let sv_rect = Rect::new(inner.x, inner.y, inner.width, sv_h);
+    let hue_rect = Rect::new(inner.x, sv_rect.bottom() + 10.0, inner.width, 13.0);
+    let alpha_rect = Rect::new(inner.x, hue_rect.bottom() + 8.0, inner.width, 13.0);
+    let readout_rect = Rect::new(inner.x, alpha_rect.bottom() + 9.0, inner.width, 24.0);
+
+    let sw_y = readout_rect.bottom() + 8.0;
+    let cols: Vec<Color> = if swatches.is_empty() {
+        DEFAULT_PASTEL_SWATCHES.iter().map(|&c| Color::hex(c)).collect()
+    } else {
+        swatches.to_vec()
+    };
+    let n = cols.len().clamp(1, 10);
+    let gap = 6.0;
+    let sw_sz = ((inner.width - gap * (n as f32 - 1.0)) / n as f32).clamp(16.0, 26.0);
+    let mut swatch_rects = Vec::with_capacity(n);
+    for (i, &c) in cols.iter().take(n).enumerate() {
+        let sx = inner.x + i as f32 * (sw_sz + gap);
+        swatch_rects.push((Rect::new(sx, sw_y, sw_sz, 20.0), c));
+    }
+
+    ColorPickerLayout {
+        sv_rect,
+        hue_rect,
+        alpha_rect,
+        readout_rect,
+        swatch_rects,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColorPickerPart {
+    Sv,
+    Hue,
+    Alpha,
+}
+
+/// Renders a bright-pastel HSV `ColorPicker` with 2D SV square, Hue bar, Alpha bar, hex readout & swatches.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_color_picker(
+    painter: &mut Painter<'_>,
+    rect: Rect,
+    h: f32,
+    s: f32,
+    v: f32,
+    a: f32,
+    swatches: &[Color],
+    theme: &Theme,
+    alpha: f32,
+) {
+    let p = &theme.palette;
+    painter
+        .quad(rect)
+        .fill(p.bg_elevated.mul_alpha(alpha))
+        .border(1.0, p.border_subtle.mul_alpha(alpha))
+        .radius(12.0)
+        .draw();
+
+    let lay = color_picker_layout(rect, swatches);
+
+    // 1. 2D Saturation-Value gradient square (smooth vertical value strips with horizontal saturation gradient)
+    let hue_pure = hsv_to_color(h, 1.0, 1.0, 1.0);
+    painter.push_clip(lay.sv_rect);
+    let bands = 24usize;
+    let bh = lay.sv_rect.height / bands as f32;
+    for i in 0..bands {
+        let val = 1.0 - (i as f32 + 0.5) / bands as f32;
+        let left = Color::rgb(val, val, val).mul_alpha(alpha);
+        let right = Color::rgb(hue_pure.r * val, hue_pure.g * val, hue_pure.b * val).mul_alpha(alpha);
+        painter
+            .quad(Rect::new(
+                lay.sv_rect.x,
+                lay.sv_rect.y + i as f32 * bh,
+                lay.sv_rect.width,
+                bh + 0.8,
+            ))
+            .gradient(Gradient::horizontal(left, right))
+            .draw();
+    }
+    painter.pop_clip();
+    painter.stroke_rounded(lay.sv_rect, 8.0, Border::new(1.0, p.border_strong.mul_alpha(alpha)));
+
+    // Reticle on SV square
+    let rx = lay.sv_rect.x + s.clamp(0.0, 1.0) * lay.sv_rect.width;
+    let ry = lay.sv_rect.y + (1.0 - v.clamp(0.0, 1.0)) * lay.sv_rect.height;
+    let reticle = Rect::new(rx - 6.5, ry - 6.5, 13.0, 13.0);
+    painter.shadow(reticle, 6.5, Shadow::elevation(5.0, 1.0, Color::BLACK.with_alpha(0.35 * alpha)));
+    painter
+        .quad(reticle)
+        .fill(hsv_to_color(h, s, v, 1.0).mul_alpha(alpha))
+        .border(2.0, Color::WHITE.mul_alpha(alpha))
+        .radius(6.5)
+        .draw();
+
+    // 2. Smooth 6-stop Hue rainbow bar
+    let stops = [
+        Color::hex(0xFF4D6D),
+        Color::hex(0xFFB74D),
+        Color::hex(0x52D681),
+        Color::hex(0x4DD0E1),
+        Color::hex(0x6D7AF2),
+        Color::hex(0xE066C8),
+        Color::hex(0xFF4D6D),
+    ];
+    painter.push_clip(lay.hue_rect);
+    let seg_w = lay.hue_rect.width / 6.0;
+    for i in 0..6 {
+        painter
+            .quad(Rect::new(
+                lay.hue_rect.x + i as f32 * seg_w,
+                lay.hue_rect.y,
+                seg_w + 0.8,
+                lay.hue_rect.height,
+            ))
+            .gradient(Gradient::horizontal(stops[i].mul_alpha(alpha), stops[i + 1].mul_alpha(alpha)))
+            .draw();
+    }
+    painter.pop_clip();
+    painter.stroke_rounded(lay.hue_rect, 6.5, Border::new(1.0, p.border_subtle.mul_alpha(alpha)));
+    let hx = lay.hue_rect.x + (h / 360.0).clamp(0.0, 1.0) * lay.hue_rect.width;
+    let h_knob = Rect::new(hx - 6.5, lay.hue_rect.center().y - 6.5, 13.0, 13.0);
+    painter.shadow(h_knob, 6.5, Shadow::elevation(4.0, 1.0, Color::BLACK.with_alpha(0.28 * alpha)));
+    painter
+        .quad(h_knob)
+        .fill(hue_pure.mul_alpha(alpha))
+        .border(2.0, Color::WHITE.mul_alpha(alpha))
+        .radius(6.5)
+        .draw();
+
+    // 3. Alpha bar with subtle checkered base
+    let current = hsv_to_color(h, s, v, a);
+    painter.fill_rounded(lay.alpha_rect, 6.5, p.bg_base.mul_alpha(alpha));
+    painter
+        .quad(lay.alpha_rect)
+        .gradient(Gradient::horizontal(
+            current.with_alpha(0.0),
+            current.with_alpha(1.0).mul_alpha(alpha),
+        ))
+        .radius(6.5)
+        .border(1.0, p.border_subtle.mul_alpha(alpha))
+        .draw();
+    let ax = lay.alpha_rect.x + a.clamp(0.0, 1.0) * lay.alpha_rect.width;
+    let a_knob = Rect::new(ax - 6.5, lay.alpha_rect.center().y - 6.5, 13.0, 13.0);
+    painter
+        .quad(a_knob)
+        .fill(Color::WHITE.mul_alpha(alpha))
+        .border(1.8, p.accent.mul_alpha(alpha))
+        .radius(6.5)
+        .draw();
+
+    // 4. Preview circle + HEX + HSV readout
+    let prev = Rect::new(lay.readout_rect.x, lay.readout_rect.y + 1.0, 22.0, 22.0);
+    painter
+        .quad(prev)
+        .fill(current.mul_alpha(alpha))
+        .border(1.2, p.border_strong.mul_alpha(alpha))
+        .radius(11.0)
+        .draw();
+    let hex_str = format!(
+        "#{:02X}{:02X}{:02X}",
+        (current.r * 255.0).round() as u8,
+        (current.g * 255.0).round() as u8,
+        (current.b * 255.0).round() as u8,
+    );
+    let hex_box = Rect::new(prev.right() + 8.0, lay.readout_rect.y, 78.0, 24.0);
+    painter
+        .quad(hex_box)
+        .fill(p.bg_base.mul_alpha(alpha))
+        .border(1.0, p.border_subtle.mul_alpha(alpha))
+        .radius(6.0)
+        .draw();
+    painter.text_centered(&hex_str, hex_box, 11.2, p.text_primary.mul_alpha(alpha), FontKind::Mono);
+
+    let hsv_str = format!("H:{:.0}° S:{:.0}% V:{:.0}%", h, s * 100.0, v * 100.0);
+    painter.text_right_center(
+        &hsv_str,
+        Rect::new(hex_box.right() + 6.0, lay.readout_rect.y, (lay.readout_rect.right() - hex_box.right() - 6.0).max(40.0), 24.0),
+        10.2,
+        p.text_muted.mul_alpha(alpha),
+        FontKind::Mono,
+    );
+
+    // 5. Pastel Swatch Kartela Row
+    for (sr, sc) in lay.swatch_rects {
+        painter
+            .quad(sr)
+            .fill(sc.mul_alpha(alpha))
+            .border(1.0, Color::BLACK.with_alpha(0.12 * alpha))
+            .radius(5.0)
+            .draw();
+    }
+}
+
+/// Renders a single drag-to-scrub numeric inspector row (`scrub`).
+#[allow(clippy::too_many_arguments)]
+pub fn draw_scrub(
+    painter: &mut Painter<'_>,
+    rect: Rect,
+    label: Option<&str>,
+    value: f32,
+    min: f32,
+    max: f32,
+    suffix: Option<&str>,
+    dragging: bool,
+    hovered: bool,
+    theme: &Theme,
+    alpha: f32,
+) {
+    let p = &theme.palette;
+    let label_w = if label.is_some() {
+        (rect.width * 0.36).clamp(64.0, 118.0)
+    } else {
+        0.0
+    };
+    if let Some(lbl) = label {
+        painter.text_left_center(
+            lbl,
+            Rect::new(rect.x, rect.y, label_w - 6.0, rect.height),
+            11.8,
+            p.text_secondary.mul_alpha(alpha),
+            FontKind::Regular,
+        );
+    }
+    let pill = Rect::new(
+        rect.x + label_w,
+        rect.y + 2.0,
+        (rect.width - label_w).max(52.0),
+        (rect.height - 4.0).max(22.0),
+    );
+    let bcol = if dragging {
+        p.accent
+    } else if hovered {
+        p.border_strong
+    } else {
+        p.border_subtle
+    };
+    painter
+        .quad(pill)
+        .fill(p.bg_base.mul_alpha(alpha))
+        .border(1.1, bcol.mul_alpha(alpha))
+        .radius(7.0)
+        .draw();
+
+    // Subtle proportional pastel fill bar when finite bounds are given
+    if max > min && (max - min) < 10_000.0 {
+        let t = ((value - min) / (max - min)).clamp(0.0, 1.0);
+        if t > 0.01 {
+            let fill = Rect::new(
+                pill.x + 1.0,
+                pill.y + 1.0,
+                ((pill.width - 2.0) * t).max(4.0),
+                pill.height - 2.0,
+            );
+            painter.fill_rounded(
+                fill,
+                6.0,
+                p.accent.with_alpha((if dragging { 0.20 } else { 0.12 }) * alpha),
+            );
+        }
+    }
+
+    let text = if let Some(suf) = suffix {
+        format!("{value:.1}{suf}")
+    } else {
+        format!("{value:.2}")
+    };
+    painter.text_centered(&text, pill, 11.5, p.text_primary.mul_alpha(alpha), FontKind::Mono);
+}
+
+/// Computes the per-axis field rectangles for a `vec2` or `vec3` inspector row.
+pub fn vec_field_rects(rect: Rect, has_label: bool, dims: usize) -> Vec<Rect> {
+    let label_w = if has_label {
+        (rect.width * 0.30).clamp(58.0, 102.0)
+    } else {
+        0.0
+    };
+    let avail = (rect.width - label_w).max(60.0);
+    let gap = 5.0;
+    let w = ((avail - gap * (dims as f32 - 1.0)) / dims as f32).max(30.0);
+    (0..dims)
+        .map(|i| {
+            Rect::new(
+                rect.x + label_w + i as f32 * (w + gap),
+                rect.y + 2.0,
+                w,
+                (rect.height - 4.0).max(22.0),
+            )
+        })
+        .collect()
+}
+
+/// Renders a `vec2` or `vec3` drag-to-scrub inspector row with distinctive pastel X/Y/Z axis chips.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_vec_input(
+    painter: &mut Painter<'_>,
+    rect: Rect,
+    label: Option<&str>,
+    values: &[f32],
+    active_axis: Option<usize>,
+    cursor: Point,
+    theme: &Theme,
+    alpha: f32,
+) {
+    let p = &theme.palette;
+    let fields = vec_field_rects(rect, label.is_some(), values.len());
+    if let Some(lbl) = label {
+        let lw = fields.first().map(|r| r.x - rect.x - 6.0).unwrap_or(60.0);
+        painter.text_left_center(
+            lbl,
+            Rect::new(rect.x, rect.y, lw, rect.height),
+            11.8,
+            p.text_secondary.mul_alpha(alpha),
+            FontKind::Regular,
+        );
+    }
+
+    let axis_meta = [
+        ("X", p.danger),
+        ("Y", p.accent_mint),
+        ("Z", p.accent_sky),
+    ];
+
+    for (i, (&val, &fr)) in values.iter().zip(fields.iter()).enumerate() {
+        let (axis_lbl, axis_col) = axis_meta[i.min(2)];
+        let is_drag = active_axis == Some(i);
+        let is_hov = fr.contains(cursor);
+        painter
+            .quad(fr)
+            .fill(p.bg_base.mul_alpha(alpha))
+            .border(
+                1.1,
+                if is_drag {
+                    axis_col.mul_alpha(alpha)
+                } else if is_hov {
+                    p.border_strong.mul_alpha(alpha)
+                } else {
+                    p.border_subtle.mul_alpha(alpha)
+                },
+            )
+            .radius(7.0)
+            .draw();
+
+        let chip = Rect::new(fr.x + 2.0, fr.y + 2.0, 17.0, fr.height - 4.0);
+        painter.fill_rounded(
+            chip,
+            5.0,
+            axis_col.with_alpha((if theme.is_dark { 0.22 } else { 0.16 }) * alpha),
+        );
+        painter.text_centered(axis_lbl, chip, 10.0, axis_col.mul_alpha(alpha), FontKind::Bold);
+
+        let val_r = Rect::new(chip.right() + 2.0, fr.y, (fr.right() - chip.right() - 6.0).max(16.0), fr.height);
+        painter.text_right_center(
+            &format!("{val:.1}"),
+            val_r,
+            11.0,
+            p.text_primary.mul_alpha(alpha),
+            FontKind::Mono,
+        );
+    }
+}
+
+pub enum LayerHit {
+    Select(String),
+    ToggleVisible(String),
+    ToggleLock(String),
+    MoveUp(String),
+    MoveDown(String),
+}
+
+pub fn layer_list_hit_test(
+    rect: Rect,
+    items: &[LayerItem],
+    scroll_y: f32,
+    pos: Point,
+) -> Option<LayerHit> {
+    if !rect.contains(pos) {
+        return None;
+    }
+    let idx = (((pos.y - (rect.y + 4.0) + scroll_y) / LAYER_ROW_H).floor()) as isize;
+    if idx < 0 || (idx as usize) >= items.len() {
+        return None;
+    }
+    let item = &items[idx as usize];
+    let right = rect.right() - 6.0;
+    if pos.x >= right - 22.0 {
+        return Some(LayerHit::MoveDown(item.id.clone()));
+    }
+    if pos.x >= right - 44.0 {
+        return Some(LayerHit::MoveUp(item.id.clone()));
+    }
+    if pos.x >= right - 68.0 {
+        return Some(LayerHit::ToggleLock(item.id.clone()));
+    }
+    if pos.x >= right - 92.0 {
+        return Some(LayerHit::ToggleVisible(item.id.clone()));
+    }
+    Some(LayerHit::Select(item.id.clone()))
+}
+
+/// Renders a drawing/scene `LayerList` with color swatch, visibility eye, lock, opacity & reorder buttons.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_layer_list(
+    painter: &mut Painter<'_>,
+    rect: Rect,
+    selected: &str,
+    items: &[LayerItem],
+    scroll_y: f32,
+    cursor: Point,
+    theme: &Theme,
+    alpha: f32,
+) {
+    let p = &theme.palette;
+    painter.push_clip(rect);
+    let mut y = rect.y + 4.0 - scroll_y;
+    for item in items {
+        if y + LAYER_ROW_H >= rect.y - 2.0 && y <= rect.bottom() + 2.0 {
+            let row = Rect::new(rect.x + 4.0, y, (rect.width - 8.0).max(40.0), LAYER_ROW_H - 4.0);
+            let is_sel = item.id == selected;
+            let is_hov = row.contains(cursor);
+            if is_sel {
+                painter
+                    .quad(row)
+                    .fill(p.accent.with_alpha((if theme.is_dark { 0.16 } else { 0.12 }) * alpha))
+                    .border(1.0, p.accent.with_alpha(0.35 * alpha))
+                    .radius(8.0)
+                    .draw();
+            } else if is_hov {
+                painter.fill_rounded(row, 8.0, p.bg_hover.mul_alpha(alpha));
+            } else {
+                painter
+                    .quad(row)
+                    .fill(p.bg_elevated.mul_alpha(alpha))
+                    .border(1.0, p.border_subtle.mul_alpha(alpha))
+                    .radius(8.0)
+                    .draw();
+            }
+
+            let row_a = if item.visible { alpha } else { 0.48 * alpha };
+            let cy = row.center().y;
+            let mut tx = row.x + 9.0;
+            if let Some(col) = item.color {
+                painter
+                    .quad(Rect::new(tx, cy - 6.0, 12.0, 12.0))
+                    .fill(col.mul_alpha(row_a))
+                    .border(1.0, Color::BLACK.with_alpha(0.14 * row_a))
+                    .radius(4.0)
+                    .draw();
+                tx += 18.0;
+            } else {
+                let ic = item.icon.as_deref().unwrap_or("layers");
+                draw_named_icon(painter, ic, Point::new(tx + 5.0, cy), p.accent.mul_alpha(row_a));
+                tx += 19.0;
+            }
+
+            let controls_w = 132.0;
+            painter.text_left_center(
+                &item.name,
+                Rect::new(tx, row.y, (row.right() - tx - controls_w).max(20.0), row.height),
+                12.0,
+                (if is_sel { p.accent } else { p.text_primary }).mul_alpha(row_a),
+                if is_sel { FontKind::Bold } else { FontKind::Regular },
+            );
+
+            // Opacity mono badge
+            let op_str = format!("{}%", (item.opacity * 100.0).round() as i32);
+            painter.text_right_center(
+                &op_str,
+                Rect::new(row.right() - 128.0, row.y, 34.0, row.height),
+                10.2,
+                p.text_muted.mul_alpha(row_a),
+                FontKind::Mono,
+            );
+
+            let right = row.right() - 2.0;
+            draw_named_icon(
+                painter,
+                if item.visible { "eye" } else { "eye_off" },
+                Point::new(right - 78.0, cy),
+                (if item.visible { p.text_secondary } else { p.text_muted }).mul_alpha(alpha),
+            );
+            draw_named_icon(
+                painter,
+                if item.locked { "lock" } else { "unlock" },
+                Point::new(right - 54.0, cy),
+                (if item.locked { p.accent_peach } else { p.text_muted }).mul_alpha(alpha),
+            );
+            draw_named_icon(
+                painter,
+                "chevron_up",
+                Point::new(right - 31.0, cy),
+                p.text_muted.mul_alpha(0.8 * alpha),
+            );
+            draw_named_icon(
+                painter,
+                "chevron_down",
+                Point::new(right - 12.0, cy),
+                p.text_muted.mul_alpha(0.8 * alpha),
+            );
+        }
+        y += LAYER_ROW_H;
+    }
+    painter.pop_clip();
+}
+
+/// Renders the collapsible header & card frame of a `PropertyGrid` inspector panel.
+pub fn draw_property_grid_frame(
+    painter: &mut Painter<'_>,
+    rect: Rect,
+    title: &str,
+    icon: Option<&str>,
+    expanded: bool,
+    cursor: Point,
+    theme: &Theme,
+    alpha: f32,
+) {
+    let p = &theme.palette;
+    painter
+        .quad(rect)
+        .fill(p.bg_elevated.mul_alpha(alpha))
+        .border(1.0, p.border_subtle.mul_alpha(alpha))
+        .radius(11.0)
+        .draw();
+
+    let hdr = Rect::new(rect.x, rect.y, rect.width, PROP_GRID_HEADER_H);
+    let hdr_bg = if hdr.contains(cursor) {
+        p.bg_hover.with_alpha(0.65 * alpha)
+    } else {
+        p.bg_base.with_alpha((if theme.is_dark { 0.42 } else { 0.50 }) * alpha)
+    };
+    painter.fill_rounded(
+        hdr.inset(1.0),
+        tessera_core::CornerRadius::new(
+            10.0,
+            10.0,
+            if expanded { 0.0 } else { 10.0 },
+            if expanded { 0.0 } else { 10.0 },
+        ),
+        hdr_bg,
+    );
+
+    let cy = hdr.center().y;
+    draw_named_icon(
+        painter,
+        if expanded { "chevron_down" } else { "chevron_right" },
+        Point::new(hdr.x + 14.0, cy),
+        p.text_muted.mul_alpha(alpha),
+    );
+    let mut tx = hdr.x + 26.0;
+    if let Some(ic) = icon {
+        draw_named_icon(painter, ic, Point::new(tx + 5.0, cy), p.accent.mul_alpha(alpha));
+        tx += 19.0;
+    }
+    painter.text_left_center(
+        title,
+        Rect::new(tx, hdr.y, (hdr.right() - tx - 12.0).max(20.0), hdr.height),
+        12.0,
+        p.text_primary.mul_alpha(alpha),
+        FontKind::Bold,
+    );
+    if expanded {
+        painter.fill_rounded(
+            Rect::new(rect.x + 1.0, hdr.bottom() - 1.0, rect.width - 2.0, 1.0),
+            0.0,
+            p.border_subtle.mul_alpha(alpha),
+        );
+    }
+}
+
+pub enum TimelineHit {
+    TogglePlay,
+    ScrubFrame(f32),
+}
+
+pub fn timeline_hit_test(rect: Rect, duration: f32, pos: Point) -> Option<TimelineHit> {
+    if !rect.contains(pos) {
+        return None;
+    }
+    let play_r = Rect::new(rect.x + 10.0, rect.y + 6.0, 26.0, 24.0);
+    if play_r.contains(pos) {
+        return Some(TimelineHit::TogglePlay);
+    }
+    let curve_w = if rect.width > 540.0 { 164.0 } else { 0.0 };
+    let track_x = rect.x + 118.0;
+    let track_w = (rect.width - 118.0 - curve_w - 14.0).max(80.0);
+    if pos.x >= track_x && pos.x <= track_x + track_w {
+        let t = ((pos.x - track_x) / track_w).clamp(0.0, 1.0);
+        return Some(TimelineHit::ScrubFrame((t * duration.max(1.0)).round()));
+    }
+    None
+}
+
+/// Renders a keyframe `Timeline` with transport bar, ruler, colored diamond keyframes, playhead & curve preview.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_timeline(
+    painter: &mut Painter<'_>,
+    rect: Rect,
+    frame: f32,
+    duration: f32,
+    playing: bool,
+    tracks: &[TimelineTrack],
+    theme: &Theme,
+    alpha: f32,
+) {
+    let p = &theme.palette;
+    let dur = duration.max(1.0);
+    painter
+        .quad(rect)
+        .fill(p.bg_elevated.mul_alpha(alpha))
+        .border(1.0, p.border_subtle.mul_alpha(alpha))
+        .radius(12.0)
+        .draw();
+
+    let inner = rect.inset(1.0);
+    painter.push_clip(inner);
+
+    let header_h = 34.0;
+    let label_w = 116.0;
+    let curve_w = if inner.width > 540.0 { 164.0 } else { 0.0 };
+    let track_x = inner.x + label_w;
+    let track_w = (inner.width - label_w - curve_w - 28.0).max(80.0);
+
+    // Header transport + tick ruler
+    painter.fill_rounded(
+        Rect::new(inner.x, inner.y, inner.width, header_h),
+        0.0,
+        p.bg_base.with_alpha((if theme.is_dark { 0.55 } else { 0.58 }) * alpha),
+    );
+    painter.fill_rounded(
+        Rect::new(inner.x, inner.y + header_h, inner.width, 1.0),
+        0.0,
+        p.border_subtle.mul_alpha(alpha),
+    );
+
+    let play_r = Rect::new(inner.x + 9.0, inner.y + 5.0, 24.0, 24.0);
+    painter.fill_rounded(
+        play_r,
+        7.0,
+        if playing {
+            p.accent.mul_alpha(alpha)
+        } else {
+            p.accent.with_alpha(0.14 * alpha)
+        },
+    );
+    draw_named_icon(
+        painter,
+        if playing { "pause" } else { "play" },
+        play_r.center(),
+        if playing { p.on_accent } else { p.accent }.mul_alpha(alpha),
+    );
+    let f_lbl = format!("F {:03}/{:.0}", frame.round() as i32, dur);
+    painter.text_left_center(
+        &f_lbl,
+        Rect::new(play_r.right() + 7.0, inner.y, 76.0, header_h),
+        10.5,
+        p.text_primary.mul_alpha(alpha),
+        FontKind::Mono,
+    );
+
+    // Frame ruler ticks
+    let steps = 6usize;
+    for i in 0..=steps {
+        let t = i as f32 / steps as f32;
+        let tx = track_x + t * track_w;
+        painter.fill_rounded(
+            Rect::new(tx, inner.y + header_h - 7.0, 1.0, 7.0),
+            0.0,
+            p.border_strong.mul_alpha(alpha),
+        );
+        let tick_lbl = format!("{}", (t * dur).round() as i32);
+        let tick_x = if i == steps { tx - 18.0 } else { tx + 3.0 };
+        painter.text_mono(
+            &tick_lbl,
+            Point::new(tick_x, inner.y + 7.0),
+            9.5,
+            p.text_muted.mul_alpha(alpha),
+        );
+    }
+
+    // Track lanes & diamond keyframes
+    let body_y = inner.y + header_h + 1.0;
+    let body_h = (inner.bottom() - body_y).max(40.0);
+    let lane_h = (body_h / tracks.len().max(1) as f32).clamp(24.0, 32.0);
+    for (ti, tr) in tracks.iter().enumerate() {
+        let ly = body_y + ti as f32 * lane_h;
+        if ti % 2 == 1 {
+            painter.fill_rounded(
+                Rect::new(inner.x, ly, track_x + track_w - inner.x + 6.0, lane_h),
+                0.0,
+                p.bg_base.with_alpha(0.32 * alpha),
+            );
+        }
+        // Track label
+        painter.fill_rounded(
+            Rect::new(inner.x + 10.0, ly + lane_h * 0.5 - 3.5, 7.0, 7.0),
+            3.5,
+            tr.color.mul_alpha(alpha),
+        );
+        painter.text_left_center(
+            &tr.name,
+            Rect::new(inner.x + 22.0, ly, label_w - 26.0, lane_h),
+            11.2,
+            p.text_secondary.mul_alpha(alpha),
+            FontKind::Regular,
+        );
+        // Subtle span bar between first and last keyframe
+        if tr.keyframes.len() >= 2 {
+            let k_min = tr.keyframes.iter().copied().fold(f32::INFINITY, f32::min);
+            let k_max = tr.keyframes.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            let x0 = track_x + (k_min / dur).clamp(0.0, 1.0) * track_w;
+            let x1 = track_x + (k_max / dur).clamp(0.0, 1.0) * track_w;
+            painter.fill_rounded(
+                Rect::new(x0, ly + lane_h * 0.5 - 2.0, (x1 - x0).max(4.0), 4.0),
+                2.0,
+                tr.color.with_alpha(0.24 * alpha),
+            );
+        }
+        // Diamond keyframes (drawn via crisp rotated-look small square/circle badge)
+        for &kf in &tr.keyframes {
+            let kx = track_x + (kf / dur).clamp(0.0, 1.0) * track_w;
+            let ky = ly + lane_h * 0.5;
+            let active_kf = (kf - frame).abs() < 2.0;
+            let sz = if active_kf { 5.2 } else { 4.2 };
+            painter.line(Point::new(kx, ky - sz), Point::new(kx + sz, ky), 1.8, tr.color.mul_alpha(alpha));
+            painter.line(Point::new(kx + sz, ky), Point::new(kx, ky + sz), 1.8, tr.color.mul_alpha(alpha));
+            painter.line(Point::new(kx, ky + sz), Point::new(kx - sz, ky), 1.8, tr.color.mul_alpha(alpha));
+            painter.line(Point::new(kx - sz, ky), Point::new(kx, ky - sz), 1.8, tr.color.mul_alpha(alpha));
+            painter.fill_rounded(
+                Rect::new(kx - sz * 0.55, ky - sz * 0.55, sz * 1.1, sz * 1.1),
+                1.2,
+                if active_kf { Color::WHITE } else { tr.color }.mul_alpha(alpha),
+            );
+        }
+    }
+
+    // Vertical playhead scrubber line
+    let ph_x = track_x + (frame / dur).clamp(0.0, 1.0) * track_w;
+    painter.fill_rounded(
+        Rect::new(ph_x - 5.0, inner.y + 4.0, 10.0, 11.0),
+        3.0,
+        p.accent.mul_alpha(alpha),
+    );
+    painter.line(
+        Point::new(ph_x, inner.y + 15.0),
+        Point::new(ph_x, inner.bottom() - 4.0),
+        1.6,
+        p.accent.mul_alpha(alpha),
+    );
+
+    // Right embedded Spring / Easing Curve Preview pane
+    if curve_w > 0.0 {
+        let cx0 = inner.right() - curve_w;
+        painter.fill_rounded(
+            Rect::new(cx0, inner.y, 1.0, inner.height),
+            0.0,
+            p.border_subtle.mul_alpha(alpha),
+        );
+        painter.text_left_center(
+            "Yay Eğrisi",
+            Rect::new(cx0 + 10.0, inner.y, curve_w - 20.0, header_h),
+            11.0,
+            p.text_secondary.mul_alpha(alpha),
+            FontKind::Bold,
+        );
+        let plot = Rect::new(cx0 + 12.0, body_y + 10.0, curve_w - 24.0, (body_h - 20.0).max(36.0));
+        painter
+            .quad(plot)
+            .fill(p.bg_base.mul_alpha(alpha))
+            .border(1.0, p.border_subtle.mul_alpha(alpha))
+            .radius(7.0)
+            .draw();
+        // Reference target line
+        let target_y = plot.y + plot.height * 0.24;
+        painter.line(
+            Point::new(plot.x + 6.0, target_y),
+            Point::new(plot.right() - 6.0, target_y),
+            1.0,
+            p.border_strong.mul_alpha(0.6 * alpha),
+        );
+        // Sample damped spring overshoot curve
+        let samples = 30usize;
+        let mut prev_pt: Option<Point> = None;
+        for i in 0..=samples {
+            let t = i as f32 / samples as f32;
+            let damped = 1.0 - (-5.2 * t).exp() * (t * 11.5).cos();
+            let px = plot.x + 8.0 + t * (plot.width - 16.0);
+            let py = plot.bottom() - 8.0 - damped * (plot.height * 0.66);
+            let pt = Point::new(px, py.clamp(plot.y + 4.0, plot.bottom() - 4.0));
+            if let Some(p0) = prev_pt {
+                painter.line(p0, pt, 1.9, p.accent.mul_alpha(alpha));
+            }
+            prev_pt = Some(pt);
+        }
+        // Live dot synced to playhead
+        let cur_t = (frame / dur).clamp(0.0, 1.0);
+        let cur_v = 1.0 - (-5.2 * cur_t).exp() * (cur_t * 11.5).cos();
+        let dot_x = plot.x + 8.0 + cur_t * (plot.width - 16.0);
+        let dot_y = (plot.bottom() - 8.0 - cur_v * (plot.height * 0.66)).clamp(plot.y + 4.0, plot.bottom() - 4.0);
+        painter.fill_rounded(
+            Rect::new(dot_x - 4.0, dot_y - 4.0, 8.0, 8.0),
+            4.0,
+            p.accent_secondary.mul_alpha(alpha),
+        );
+    }
+
+    painter.pop_clip();
+}
+
+/// Hit-tests a click on a `Toolbar`, returning the clicked tool's ID.
+pub fn toolbar_hit_test(rect: Rect, vertical: bool, items: &[ToolItem], pos: Point) -> Option<String> {
+    if !rect.contains(pos) {
+        return None;
+    }
+    let btn_sz = 34.0;
+    let gap = 4.0;
+    let mut cursor_pos = if vertical { rect.y + 6.0 } else { rect.x + 6.0 };
+    for item in items {
+        if item.separator {
+            cursor_pos += 9.0;
+            continue;
+        }
+        let r = if vertical {
+            Rect::new(rect.center().x - btn_sz * 0.5, cursor_pos, btn_sz, btn_sz)
+        } else {
+            Rect::new(cursor_pos, rect.center().y - btn_sz * 0.5, btn_sz, btn_sz)
+        };
+        if r.contains(pos) {
+            return Some(item.id.clone());
+        }
+        cursor_pos += btn_sz + gap;
+    }
+    None
+}
+
+/// Renders a crisp pastel `Toolbar` (vertical or horizontal tool palette).
+#[allow(clippy::too_many_arguments)]
+pub fn draw_toolbar(
+    painter: &mut Painter<'_>,
+    rect: Rect,
+    active_id: &str,
+    vertical: bool,
+    items: &[ToolItem],
+    cursor: Point,
+    theme: &Theme,
+    alpha: f32,
+) {
+    let p = &theme.palette;
+    painter
+        .quad(rect)
+        .fill(p.bg_elevated.mul_alpha(alpha))
+        .border(1.0, p.border_subtle.mul_alpha(alpha))
+        .radius(11.0)
+        .draw();
+
+    let btn_sz = 34.0;
+    let gap = 4.0;
+    let mut cpos = if vertical { rect.y + 6.0 } else { rect.x + 6.0 };
+    for item in items {
+        if item.separator {
+            if vertical {
+                painter.fill_rounded(
+                    Rect::new(rect.x + 8.0, cpos + 4.0, rect.width - 16.0, 1.0),
+                    0.0,
+                    p.border_subtle.mul_alpha(alpha),
+                );
+            } else {
+                painter.fill_rounded(
+                    Rect::new(cpos + 4.0, rect.y + 8.0, 1.0, rect.height - 16.0),
+                    0.0,
+                    p.border_subtle.mul_alpha(alpha),
+                );
+            }
+            cpos += 9.0;
+            continue;
+        }
+        let r = if vertical {
+            Rect::new(rect.center().x - btn_sz * 0.5, cpos, btn_sz, btn_sz)
+        } else {
+            Rect::new(cpos, rect.center().y - btn_sz * 0.5, btn_sz, btn_sz)
+        };
+        let is_active = item.id == active_id;
+        let is_hov = r.contains(cursor);
+        if is_active {
+            painter
+                .quad(r)
+                .fill(p.accent.with_alpha((if theme.is_dark { 0.22 } else { 0.15 }) * alpha))
+                .border(1.2, p.accent.with_alpha(0.50 * alpha))
+                .radius(8.0)
+                .draw();
+        } else if is_hov {
+            painter.fill_rounded(r, 8.0, p.bg_hover.mul_alpha(alpha));
+        }
+        draw_named_icon(
+            painter,
+            &item.icon,
+            r.center(),
+            (if is_active { p.accent } else { p.text_secondary }).mul_alpha(alpha),
+        );
+        if let Some(sc) = &item.shortcut {
+            painter.text_mono(
+                sc,
+                Point::new(r.right() - 8.5, r.bottom() - 10.0),
+                7.8,
+                (if is_active { p.accent } else { p.text_muted }).with_alpha(0.75 * alpha),
+            );
+        }
+        cpos += btn_sz + gap;
+    }
+}
+
+pub enum ConsoleHit {
+    Filter(String),
+    Clear,
+}
+
+pub fn console_hit_test(rect: Rect, pos: Point) -> Option<ConsoleHit> {
+    if !rect.contains(pos) || pos.y > rect.y + 32.0 {
+        return None;
+    }
+    let filters = [("all", 54.0), ("info", 52.0), ("warn", 56.0), ("error", 52.0)];
+    let mut x = rect.x + 10.0;
+    for (key, w) in filters {
+        if pos.x >= x && pos.x <= x + w {
+            return Some(ConsoleHit::Filter(key.to_string()));
+        }
+        x += w + 5.0;
+    }
+    if pos.x >= rect.right() - 72.0 {
+        return Some(ConsoleHit::Clear);
+    }
+    None
+}
+
+/// Renders a filterable engine/studio `Console` log panel with pastel level badges.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_console(
+    painter: &mut Painter<'_>,
+    rect: Rect,
+    items: &[LogEntry],
+    filter: &str,
+    scroll_y: f32,
+    theme: &Theme,
+    alpha: f32,
+) {
+    let p = &theme.palette;
+    painter
+        .quad(rect)
+        .fill(p.bg_elevated.mul_alpha(alpha))
+        .border(1.0, p.border_subtle.mul_alpha(alpha))
+        .radius(11.0)
+        .draw();
+
+    let inner = rect.inset(1.0);
+    painter.push_clip(inner);
+
+    let bar_h = 31.0;
+    painter.fill_rounded(
+        Rect::new(inner.x, inner.y, inner.width, bar_h),
+        0.0,
+        p.bg_base.with_alpha((if theme.is_dark { 0.55 } else { 0.55 }) * alpha),
+    );
+    painter.fill_rounded(
+        Rect::new(inner.x, inner.y + bar_h, inner.width, 1.0),
+        0.0,
+        p.border_subtle.mul_alpha(alpha),
+    );
+
+    let filters = [
+        ("all", "Tümü", 54.0, p.accent),
+        ("info", "Bilgi", 52.0, p.accent_sky),
+        ("warn", "Uyarı", 56.0, p.warning),
+        ("error", "Hata", 52.0, p.danger),
+    ];
+    let mut fx = inner.x + 9.0;
+    for (key, lbl, w, col) in filters {
+        let active = filter == key || (filter.is_empty() && key == "all");
+        let fr = Rect::new(fx, inner.y + 5.0, w, 21.0);
+        if active {
+            painter
+                .quad(fr)
+                .fill(col.with_alpha((if theme.is_dark { 0.20 } else { 0.14 }) * alpha))
+                .border(1.0, col.with_alpha(0.42 * alpha))
+                .radius(10.5)
+                .draw();
+        }
+        painter.text_centered(
+            lbl,
+            fr,
+            10.8,
+            (if active { col } else { p.text_muted }).mul_alpha(alpha),
+            if active { FontKind::Bold } else { FontKind::Regular },
+        );
+        fx += w + 5.0;
+    }
+
+    let clr_r = Rect::new(inner.right() - 68.0, inner.y + 5.0, 60.0, 21.0);
+    painter.text_centered("Temizle", clr_r, 10.8, p.text_muted.mul_alpha(alpha), FontKind::Regular);
+
+    let body = Rect::new(inner.x, inner.y + bar_h + 1.0, inner.width, (inner.height - bar_h - 1.0).max(0.0));
+    painter.push_clip(body);
+    let mut y = body.y + 4.0 - scroll_y;
+    for entry in items {
+        let lvl = entry.level.as_str();
+        if !filter.is_empty() && filter != "all" && lvl != filter {
+            continue;
+        }
+        if y + LOG_ROW_H >= body.y - 2.0 && y <= body.bottom() + 2.0 {
+            let (badge_lbl, col) = match lvl {
+                "warn" | "warning" => ("WARN", p.warning),
+                "error" | "err" => ("ERR", p.danger),
+                "debug" | "dbg" => ("DBG", p.accent),
+                _ => ("INFO", p.accent_sky),
+            };
+            let br = Rect::new(body.x + 10.0, y + 3.0, 38.0, 17.0);
+            painter.fill_rounded(
+                br,
+                5.0,
+                col.with_alpha((if theme.is_dark { 0.20 } else { 0.14 }) * alpha),
+            );
+            painter.text_centered(badge_lbl, br, 9.2, col.mul_alpha(alpha), FontKind::Mono);
+
+            painter.text_left_center(
+                &entry.time,
+                Rect::new(br.right() + 8.0, y, 56.0, LOG_ROW_H),
+                10.5,
+                p.text_muted.mul_alpha(alpha),
+                FontKind::Mono,
+            );
+            let mut mx = br.right() + 68.0;
+            if let Some(src) = &entry.source {
+                let sw = painter.measure_text(src, 10.5, FontKind::Mono) + 10.0;
+                painter.text_left_center(
+                    src,
+                    Rect::new(mx, y, sw, LOG_ROW_H),
+                    10.5,
+                    p.accent.mul_alpha(0.85 * alpha),
+                    FontKind::Mono,
+                );
+                mx += sw + 4.0;
+            }
+            painter.text_left_center(
+                &entry.message,
+                Rect::new(mx, y, (body.right() - mx - 10.0).max(40.0), LOG_ROW_H),
+                11.4,
+                p.text_primary.mul_alpha(alpha),
+                FontKind::Mono,
+            );
+        }
+        y += LOG_ROW_H;
+    }
+    painter.pop_clip();
+    painter.pop_clip();
+}

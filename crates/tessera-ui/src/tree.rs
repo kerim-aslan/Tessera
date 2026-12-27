@@ -285,6 +285,45 @@ pub struct CommandItem {
     pub shortcut: Option<String>,
 }
 
+/// Entry for `layer_list` (drawing layers / game engine scene hierarchy).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LayerItem {
+    pub id: String,
+    pub name: String,
+    pub visible: bool,
+    pub locked: bool,
+    pub opacity: f32,
+    pub color: Option<Color>,
+    pub icon: Option<String>,
+}
+
+/// Track entry for `timeline` keyframe editor.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TimelineTrack {
+    pub name: String,
+    pub color: Color,
+    pub keyframes: Vec<f32>,
+}
+
+/// Tool button entry for `toolbar` tool palettes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolItem {
+    pub id: String,
+    pub icon: String,
+    pub tooltip: Option<String>,
+    pub shortcut: Option<String>,
+    pub separator: bool,
+}
+
+/// Log entry for `console` / `log_view` panels.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LogEntry {
+    pub level: String,
+    pub time: String,
+    pub source: Option<String>,
+    pub message: String,
+}
+
 /// Typed stateful widget payload stored directly in the `UiTree` arena,
 /// plus an open `Custom` variant backed by `Box<dyn CustomWidget>`.
 #[derive(Debug)]
@@ -498,6 +537,69 @@ pub enum WidgetKind {
         editable: bool,
         scroll_y: f32,
     },
+    /// Pastel/HSV 2D color picker with hue bar, alpha bar, hex readout, and swatch palette.
+    ColorPicker {
+        color: Color,
+        h: f32,
+        s: f32,
+        v: f32,
+        a: f32,
+        swatches: Vec<Color>,
+    },
+    /// Drag-to-scrub numeric inspector control (`scrub(app.val)`).
+    Scrub {
+        label: Option<String>,
+        value: f32,
+        min: f32,
+        max: f32,
+        step: f32,
+        suffix: Option<String>,
+    },
+    /// Drag-to-scrub 2D vector inspector control (`vec2(app.uv)`).
+    Vec2Input {
+        label: Option<String>,
+        values: [f32; 2],
+        step: f32,
+        suffix: Option<String>,
+    },
+    /// Drag-to-scrub 3D vector inspector control (`vec3(app.pos)`).
+    Vec3Input {
+        label: Option<String>,
+        values: [f32; 3],
+        step: f32,
+        suffix: Option<String>,
+    },
+    /// Layer / scene hierarchy list with visibility, lock, opacity, and reorder buttons.
+    LayerList {
+        selected: String,
+        items: Vec<LayerItem>,
+        scroll_y: f32,
+    },
+    /// Collapsible inspector section (`property_grid("Transform") { ... }`).
+    PropertyGrid {
+        title: String,
+        icon: Option<String>,
+        expanded: bool,
+    },
+    /// Keyframe timeline with scrubbable playhead, transport controls, and spring/curve preview.
+    Timeline {
+        frame: f32,
+        duration: f32,
+        playing: bool,
+        tracks: Vec<TimelineTrack>,
+    },
+    /// Vertical or horizontal creative tool palette (`toolbar(app.tool)`).
+    Toolbar {
+        active_id: String,
+        vertical: bool,
+        items: Vec<ToolItem>,
+    },
+    /// Filterable engine/studio console log panel (`console { items: app.logs }`).
+    Console {
+        items: Vec<LogEntry>,
+        filter: String,
+        scroll_y: f32,
+    },
     /// Open extension point for user-registered Rust widgets (`WidgetRegistry`).
     Custom {
         name: String,
@@ -582,7 +684,16 @@ impl UiNode {
             | WidgetKind::Breadcrumb { .. }
             | WidgetKind::Table { .. }
             | WidgetKind::Tabs { .. }
-            | WidgetKind::CodeView { .. } => true,
+            | WidgetKind::CodeView { .. }
+            | WidgetKind::ColorPicker { .. }
+            | WidgetKind::Scrub { .. }
+            | WidgetKind::Vec2Input { .. }
+            | WidgetKind::Vec3Input { .. }
+            | WidgetKind::LayerList { .. }
+            | WidgetKind::PropertyGrid { .. }
+            | WidgetKind::Timeline { .. }
+            | WidgetKind::Toolbar { .. }
+            | WidgetKind::Console { .. } => true,
             WidgetKind::Callout { dismissible, .. } => *dismissible || self.on_click.is_some(),
             WidgetKind::Custom { widget, .. } => widget.is_interactive(),
             _ => {

@@ -10,13 +10,14 @@ pub mod value;
 pub mod widget;
 pub mod widgets_editor;
 pub mod widgets_ext;
+pub mod widgets_studio;
 
 pub use icons::draw_named_icon;
 pub use runtime::{HitRegionSnapshot, TessRuntime};
 pub use tree::{
-    AlignKind, AnchorKind, CommandItem, CrumbItem, LayoutStyle, MenuItem, NodeId, ScopeId,
-    SelectOption, TabItem, TableColumn, TableRow, TreeItem, UiNode, UiTree, VisualStyle,
-    WidgetKind,
+    AlignKind, AnchorKind, CommandItem, CrumbItem, LayerItem, LayoutStyle, LogEntry, MenuItem,
+    NodeId, ScopeId, SelectOption, TabItem, TableColumn, TableRow, TimelineTrack, ToolItem,
+    TreeItem, UiNode, UiTree, VisualStyle, WidgetKind,
 };
 pub use value::{parse_hex_color, ActionEvent, Bindings, UiValue};
 pub use widget::{CustomWidget, WidgetRegistry};
@@ -710,5 +711,114 @@ mod tests {
         assert_eq!(acts[0].name, "app.run_cmd");
         assert_eq!(acts[0].arg_str(0), Some("fmt"));
         assert_eq!(acts[1].name, "app.close_cmd");
+    }
+
+    #[test]
+    fn stage4_studio_color_picker_scrub_vec3_layers_timeline_toolbar_console() {
+        let src = r#"
+            window("StudioTest") {
+                row {
+                    toolbar(app.tool) {
+                        w: 46, h: 300
+                        items: app.tools
+                        on_select: app.set_tool(value)
+                    }
+                    col {
+                        w: 280
+                        color_picker(app.col) {
+                            h: 228
+                            on_change: app.set_col(value)
+                        }
+                        scrub(app.sz) {
+                            min: 1, max: 100, step: 1
+                            on_change: app.set_sz(value)
+                        }
+                        vec3(app.pos) {
+                            step: 1
+                            on_change: app.set_pos(value)
+                        }
+                    }
+                    col {
+                        grow: 1
+                        timeline(app.frame) {
+                            h: 140, duration: 100
+                            on_change: app.set_frame(value)
+                            on_toggle: app.toggle_play()
+                        }
+                        console {
+                            items: app.logs
+                            filter: "all"
+                            on_change: app.set_filter(value)
+                            on_close: app.clear_logs()
+                        }
+                    }
+                }
+            }
+        "#;
+        let mut rt = TessRuntime::from_source(src).unwrap();
+        let mut b = Bindings::new();
+        b.set_str("app.tool", "move");
+        b.set_color("app.col", Color::hex(0x6D7AF2));
+        b.set_num("app.sz", 20.0);
+        b.set(
+            "app.pos",
+            UiValue::Tuple(vec![
+                UiValue::Number(1.0),
+                UiValue::Number(2.0),
+                UiValue::Number(3.0),
+            ]),
+        );
+        b.set_num("app.frame", 10.0);
+
+        let mut t1 = std::collections::HashMap::new();
+        t1.insert("id".into(), UiValue::String("move".into()));
+        t1.insert("icon".into(), UiValue::String("move".into()));
+        let mut t2 = std::collections::HashMap::new();
+        t2.insert("id".into(), UiValue::String("pencil".into()));
+        t2.insert("icon".into(), UiValue::String("pencil".into()));
+        b.set_list("app.tools", vec![t1, t2]);
+        b.set_list("app.logs", Vec::new());
+
+        rt.update(0.016, Size::new(960.0, 480.0), &b);
+
+        // 1. Click second tool in toolbar (y ~ 48) -> "pencil"
+        let (_, acts) = rt.on_pointer(
+            PointerEvent::Pressed {
+                button: MouseButton::Left,
+                position: Point::new(23.0, 52.0),
+            },
+            &b,
+        );
+        assert_eq!(acts[0].name, "app.set_tool");
+        assert_eq!(acts[0].arg_str(0), Some("pencil"));
+
+        // 2. Drag scrub control horizontally (x=100 -> 140) -> increases value above 20
+        rt.on_pointer(
+            PointerEvent::Pressed {
+                button: MouseButton::Left,
+                position: Point::new(100.0, 240.0),
+            },
+            &b,
+        );
+        let (_, acts) = rt.on_pointer(PointerEvent::Moved(Point::new(140.0, 240.0)), &b);
+        assert_eq!(acts[0].name, "app.set_sz");
+        assert!(acts[0].arg_f32(0).unwrap() > 25.0);
+        rt.on_pointer(
+            PointerEvent::Released {
+                button: MouseButton::Left,
+                position: Point::new(140.0, 240.0),
+            },
+            &b,
+        );
+
+        // 3. Click timeline play button -> app.toggle_play
+        let (_, acts) = rt.on_pointer(
+            PointerEvent::Pressed {
+                button: MouseButton::Left,
+                position: Point::new(348.0, 18.0),
+            },
+            &b,
+        );
+        assert_eq!(acts[0].name, "app.toggle_play");
     }
 }
