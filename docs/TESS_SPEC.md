@@ -66,3 +66,33 @@ button("Kaydet") {
 
 - **Rust → UI (Veri):** Rust tarafındaki veri değiştiğinde (`has_update = true`), `.tess` içindeki ilgili `if` bloğu veya metin otomatik güncellenir.
 - **UI → Rust (Olay):** `.tess` içinde closure (`=> { ... }`) yazılmaz. Sadece Rust'taki bir fonksiyon çağrılır (`on_click: app.update()`) veya yerel bir state değiştirilir (`on_click: open = !open`).
+
+
+## 7. Masaüstü Bileşen Kataloğu (v0.2)
+
+Tüm bileşenler aynı tek temel sözdizimini (`eleman(argüman) { özellik: değer }`) ve tek kaynaklı parlak pastel `theme.*` tasarım token'larını kullanır.
+
+### Genel Bileşenler & Katmanlar
+- `button`, `icon_button`, `segmented`, `badge`, `chip` / `tag`, `kbd`
+- `input`, `textarea`, `stepper`, `select` (aranabilir + klavye destekli), `slider`, `toggle`, `checkbox`, `radio`
+- `progress`, `ring_progress`, `spinner`, `skeleton`, `callout` / `alert`
+- `popover`, `context_menu` (`on_context_menu` ile sağ tık destekli), `drawer` (`left`/`right`/`bottom`), `dialog`
+
+### Dosya Gezgini & Kod Editörü Araçları
+- `split_pane` (`direction: "horizontal" | "vertical"`, `ratio`, `min_first`, `min_second`)
+- `tree_view` (açılır/kapanır hiyerarşi, `on_select`, `on_toggle`)
+- `breadcrumb` (tıklanabilir yol çubuğu)
+- `table` (sıralanabilir başlık `on_sort`, çoklu seçim `multi_select: true`)
+- `tabs` (kapatılabilir sekme şeridi, `addable: true`, `dirty` göstergesi, `on_close`, `on_add`)
+- `command_palette` (Ctrl+K bulanık aramalı hızlı komut arayüzü)
+- `code_view` (satır numaralı, `rust`/`tess`/`json` pastel sözdizimi renklendirmeli düzenlenebilir kod paneli)
+- `status_bar` (alt durum çubuğu şeridi)
+
+### Resim Çizme & Oyun Motoru Stüdyo Araçları
+- `color_picker` (2D HSV renk alanı + ton/opaklık çubukları + hex çıktı + pastel kartela)
+- `scrub`, `vec2`, `vec3` (yatay sürüklemeli sayısal inspector kontrolleri; `Shift` ile ince ayar)
+- `property_grid` (açılır/kapanır inspector kategori paneli)
+- `layer_list` (görünürlük gözü, kilit, opaklık ve yukarı/aşağı sıra yönetimi)
+- `timeline` (keyframe kanalları, sürüklenebilir playhead, oynat/duraklat ve canlı yay eğrisi önizlemesi)
+- `toolbar` (dikey veya yatay araç paleti + kısayol ipuçları)
+- `console` / `log_view` (seviye filtreli Info/Warn/Error/Debug log konsolu)

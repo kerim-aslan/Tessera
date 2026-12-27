@@ -4,6 +4,7 @@
 //! implements `tessera_core::TextMeasurer` for exact layout sizing, and avoids
 //! mid-frame eviction by resetting only at frame boundaries.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -37,6 +38,12 @@ pub struct FontAtlas {
     bold: Option<Font>,
     mono: Option<Font>,
     cache: HashMap<GlyphKey, GlyphInfo>,
+    /// Fast ASCII advance-width table per `(FontKind, px_tenths)` to eliminate repeated fontdue lookups.
+    ascii_advances: RefCell<HashMap<(FontKind, u32), [f32; 128]>>,
+    /// Non-ASCII advance-width cache per `(FontKind, px_tenths, char)`.
+    unicode_advances: RefCell<HashMap<(FontKind, u32, char), f32>>,
+    /// Cached line ascent per `(FontKind, px_tenths)`.
+    ascent_cache: RefCell<HashMap<(FontKind, u32), f32>>,
     /// Single-channel R8 coverage pixels (1 byte per pixel).
     pixels: Vec<u8>,
     cursor_x: u32,
@@ -62,6 +69,9 @@ impl FontAtlas {
             bold,
             mono,
             cache: HashMap::with_capacity(512),
+            ascii_advances: RefCell::new(HashMap::with_capacity(32)),
+            unicode_advances: RefCell::new(HashMap::with_capacity(128)),
+            ascent_cache: RefCell::new(HashMap::with_capacity(32)),
             pixels: vec![0u8; (ATLAS_SIZE * ATLAS_SIZE) as usize],
             cursor_x: 1,
             cursor_y: 1,
@@ -93,6 +103,9 @@ impl FontAtlas {
 
     fn reset_atlas(&mut self) {
         self.cache.clear();
+        self.ascii_advances.borrow_mut().clear();
+        self.unicode_advances.borrow_mut().clear();
+        self.ascent_cache.borrow_mut().clear();
         self.pixels.fill(0);
         self.cursor_x = 1;
         self.cursor_y = 1;
@@ -195,24 +208,54 @@ impl FontAtlas {
         Some(info)
     }
 
-    /// Measures text advance width in logical pixels.
+    /// Measures text advance width in logical pixels using cached ASCII/Unicode advance tables.
     pub fn measure_width(&self, kind: FontKind, text: &str, logical_size: f32) -> f32 {
+        if text.is_empty() {
+            return 0.0;
+        }
         let Some(font) = self.font_for(kind) else {
             return text.chars().count() as f32 * logical_size * 0.56;
         };
-        text.chars()
-            .map(|ch| font.metrics(ch, logical_size).advance_width)
-            .sum()
+        let px_tenths = (logical_size.clamp(4.0, 128.0) * 10.0).round() as u32;
+        let table_key = (kind, px_tenths);
+        let mut ascii_map = self.ascii_advances.borrow_mut();
+        let ascii_table = ascii_map.entry(table_key).or_insert_with(|| {
+            let mut tbl = [0.0f32; 128];
+            for (code, slot) in tbl.iter_mut().enumerate() {
+                *slot = font.metrics(code as u8 as char, logical_size).advance_width;
+            }
+            tbl
+        });
+
+        let mut total = 0.0f32;
+        let mut unicode_map = None;
+        for ch in text.chars() {
+            let code = ch as u32;
+            if code < 128 {
+                total += ascii_table[code as usize];
+            } else {
+                let umap = unicode_map.get_or_insert_with(|| self.unicode_advances.borrow_mut());
+                let adv = *umap
+                    .entry((kind, px_tenths, ch))
+                    .or_insert_with(|| font.metrics(ch, logical_size).advance_width);
+                total += adv;
+            }
+        }
+        total
     }
 
-    /// Returns line ascent for vertical centering / top-left placement.
+    /// Returns cached line ascent for vertical centering / top-left placement.
     pub fn ascent(&self, kind: FontKind, logical_size: f32) -> f32 {
         let Some(font) = self.font_for(kind) else {
             return logical_size * 0.8;
         };
-        font.horizontal_line_metrics(logical_size)
-            .map(|m| m.ascent)
-            .unwrap_or(logical_size * 0.8)
+        let px_tenths = (logical_size.clamp(4.0, 128.0) * 10.0).round() as u32;
+        let mut cache = self.ascent_cache.borrow_mut();
+        *cache.entry((kind, px_tenths)).or_insert_with(|| {
+            font.horizontal_line_metrics(logical_size)
+                .map(|m| m.ascent)
+                .unwrap_or(logical_size * 0.8)
+        })
     }
 }
 
@@ -249,4 +292,23 @@ fn load_system_font(file: &str) -> Option<Font> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cached_text_measurement_is_consistent_for_ascii_and_turkish_utf8() {
+        let atlas = FontAtlas::new();
+        let sample = "Tessera Parlak Pastel — ğüşıöç 120 FPS";
+        let w1 = atlas.measure_width(FontKind::Regular, sample, 13.0);
+        let w2 = atlas.measure_width(FontKind::Regular, sample, 13.0);
+        assert!((w1 - w2).abs() < 1e-4);
+        assert!(w1 > 50.0);
+        assert_eq!(atlas.measure_width(FontKind::Mono, "", 12.0), 0.0);
+        let asc1 = atlas.ascent(FontKind::Bold, 14.0);
+        let asc2 = atlas.ascent(FontKind::Bold, 14.0);
+        assert!((asc1 - asc2).abs() < 1e-4);
+    }
 }

@@ -150,7 +150,9 @@ struct ShowcaseApp {
 
     // Runtime stats
     elapsed: f32,
+    last_fps_push: f32,
     fps_smooth: f32,
+    bindings_dirty: bool,
     close_requested: bool,
 }
 
@@ -251,7 +253,9 @@ impl ShowcaseApp {
             next_toast_id: 1,
             toasts: Vec::new(),
             elapsed: 0.0,
+            last_fps_push: -1.0,
             fps_smooth: 120.0,
+            bindings_dirty: true,
             close_requested: false,
         };
         app.seed_scroll_items();
@@ -709,6 +713,7 @@ impl ShowcaseApp {
     }
 
     fn handle_action(&mut self, act: ActionEvent, window: &WindowController) {
+        self.bindings_dirty = true;
         match act.name.as_str() {
             "app.win_minimize" => window.minimize(),
             "app.win_maximize" => window.toggle_maximize(),
@@ -1394,6 +1399,7 @@ impl TesseraApp for ShowcaseApp {
             if let Key::Character(ref s) = key {
                 if s.eq_ignore_ascii_case("k") {
                     self.cmd_open = !self.cmd_open;
+                    self.bindings_dirty = true;
                     return;
                 }
             }
@@ -1405,7 +1411,10 @@ impl TesseraApp for ShowcaseApp {
                     s.set_target(self.race_target);
                 }
             }
-            Key::Escape if self.modal_open => self.modal_open = false,
+            Key::Escape if self.modal_open => {
+                self.modal_open = false;
+                self.bindings_dirty = true;
+            }
             _ => {}
         }
     }
@@ -1431,6 +1440,7 @@ impl TesseraApp for ShowcaseApp {
         let before = self.toasts.len();
         self.toasts.retain(|t| t.expires_at > self.elapsed);
         if self.toasts.len() != before || !self.toasts.is_empty() {
+            self.bindings_dirty = true;
             anim = true;
         }
 
@@ -1442,6 +1452,7 @@ impl TesseraApp for ShowcaseApp {
         // Advance timeline playhead if playing
         if self.playing {
             self.playhead = (self.playhead + ctx.dt * 36.0) % 120.0;
+            self.bindings_dirty = true;
             anim = true;
         }
 
@@ -1450,7 +1461,15 @@ impl TesseraApp for ShowcaseApp {
             anim = true;
         }
 
-        self.sync_bindings();
+        if self.bindings_dirty {
+            self.sync_bindings();
+            self.bindings_dirty = false;
+            self.last_fps_push = self.elapsed;
+        } else if (self.elapsed - self.last_fps_push) >= 0.30 {
+            self.bindings
+                .set_str("app.fps_label", format!("{:.0} FPS · GPU", self.fps_smooth));
+            self.last_fps_push = self.elapsed;
+        }
         anim |= self
             .ui
             .update_with_measurer(ctx.dt, ctx.size, &self.bindings, measurer);

@@ -10,7 +10,7 @@ use crate::icons::draw_named_icon;
 use crate::tree::{LayerItem, LogEntry, TimelineTrack, ToolItem};
 
 pub const LAYER_ROW_H: f32 = 34.0;
-pub const LOG_ROW_H: f32 = 24.0;
+pub const LOG_ROW_H: f32 = 21.5;
 pub const PROP_GRID_HEADER_H: f32 = 32.0;
 
 pub const DEFAULT_PASTEL_SWATCHES: [u32; 8] = [

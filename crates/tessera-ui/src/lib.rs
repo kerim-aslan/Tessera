@@ -821,4 +821,39 @@ mod tests {
         );
         assert_eq!(acts[0].name, "app.toggle_play");
     }
+
+    #[test]
+    fn idle_complex_tree_settles_to_zero_work_and_zero_redraws() {
+        let src = r#"
+            window("PerfTest") {
+                col {
+                    breadcrumb { items: app.crumbs }
+                    split_pane {
+                        direction: "horizontal"
+                        ratio: 0.3
+                        tree_view(app.sel) { items: app.tree }
+                        code_view(app.code) { language: "rust" }
+                    }
+                    callout("Ready") { variant: "ok", description: "Settled" }
+                    kbd("Ctrl+K")
+                }
+            }
+        "#;
+        let mut rt = TessRuntime::from_source(src).unwrap();
+        let mut b = Bindings::new();
+        b.set_str("app.sel", "a");
+        b.set_str("app.code", "fn main() {}");
+        b.set_list("app.crumbs", Vec::new());
+        b.set_list("app.tree", Vec::new());
+
+        // Step until all initial springs settle
+        for _ in 0..90 {
+            rt.update(0.016, Size::new(1000.0, 700.0), &b);
+        }
+
+        // Next idle frame must do zero node syncs and request no continuous redraw!
+        let still_animating = rt.update(0.016, Size::new(1000.0, 700.0), &b);
+        assert!(!still_animating, "Idle complex UI should settle to 0% redraws");
+        assert_eq!(rt.last_synced_nodes(), 0);
+    }
 }
