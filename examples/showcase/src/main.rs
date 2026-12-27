@@ -90,6 +90,22 @@ struct ShowcaseApp {
     chip_selected: [bool; 3],
     form_notes: String,
 
+    // Stage 3: File Explorer & Code Editor states
+    cmd_open: bool,
+    split_sidebar: f32,
+    split_editor_v: f32,
+    tree_expanded: [bool; 3],
+    selected_file: String,
+    active_tab: String,
+    open_tabs: Vec<(String, String, bool)>, // (id, label, dirty)
+    sort_col: String,
+    sort_asc: bool,
+    selected_rows: Vec<String>,
+    code_content: String,
+    code_lang: String,
+    code_line: usize,
+    modifiers: Modifiers,
+
     // Controls state
     slider_a: f32,
     slider_b: f32,
@@ -156,6 +172,24 @@ impl ShowcaseApp {
             stepper_radius: 12.0,
             chip_selected: [true, false, true],
             form_notes: "Tessera parlak pastel tasarım dili:\n- Ferah yüzeyler ve ince konturlar\n- Tatlı yay fiziği animasyonları".to_string(),
+            cmd_open: false,
+            split_sidebar: 0.24,
+            split_editor_v: 0.58,
+            tree_expanded: [true, true, false],
+            selected_file: "runtime.rs".to_string(),
+            active_tab: "runtime.rs".to_string(),
+            open_tabs: vec![
+                ("runtime.rs".into(), "runtime.rs".into(), true),
+                ("showcase.tess".into(), "showcase.tess".into(), false),
+                ("theme.rs".into(), "theme.rs".into(), false),
+            ],
+            sort_col: "name".to_string(),
+            sort_asc: true,
+            selected_rows: vec!["runtime.rs".to_string(), "widgets_editor.rs".to_string()],
+            code_content: "// Tessera UI — Fine-Grained Reactive Spring Engine\npub struct SpringConfig {\n    pub stiffness: f32,\n    pub damping: f32,\n}\n\npub fn apply_pastel_theme(theme: &mut Theme) {\n    // Parlak pastel tasarım kimliği: ferah yüzeyler & ince konturlar\n    let accent = Color::hex(0x6D7AF2);\n    let surface = \"Pastel Atelier\";\n    theme.palette.accent = accent;\n    let fps = 120.0;\n}".to_string(),
+            code_lang: "rust".to_string(),
+            code_line: 6,
+            modifiers: Modifiers::default(),
             slider_a: 64.0,
             slider_b: 0.85,
             progress_val: 68.0,
@@ -245,6 +279,49 @@ impl ShowcaseApp {
                 mi("Sıfırla", "reset", "trash", "Del", true, false),
             ],
         );
+
+        let col = |key: &str, label: &str, w: Option<f32>, right: bool| {
+            let mut m = HashMap::new();
+            m.insert("key".into(), UiValue::String(key.into()));
+            m.insert("label".into(), UiValue::String(label.into()));
+            if let Some(w) = w {
+                m.insert("width".into(), UiValue::Number(w as f64));
+            }
+            if right {
+                m.insert("align".into(), UiValue::String("right".into()));
+            }
+            m
+        };
+        self.bindings.set_list(
+            "app.table_cols",
+            vec![
+                col("name", "Dosya Adı", None, false),
+                col("kind", "Tür", Some(120.0), false),
+                col("size", "Boyut", Some(90.0), true),
+                col("lines", "Satır", Some(76.0), true),
+            ],
+        );
+
+        let cmd = |id: &str, label: &str, cat: &str, icon: &str, sc: &str| {
+            let mut m = HashMap::new();
+            m.insert("id".into(), UiValue::String(id.into()));
+            m.insert("label".into(), UiValue::String(label.into()));
+            m.insert("category".into(), UiValue::String(cat.into()));
+            m.insert("icon".into(), UiValue::String(icon.into()));
+            m.insert("shortcut".into(), UiValue::String(sc.into()));
+            m
+        };
+        self.bindings.set_list(
+            "app.cmd_items",
+            vec![
+                cmd("theme_next", "Sonraki Pastel Temaya Geç", "Tema", "palette", "Alt+T"),
+                cmd("page_editor", "Editör & Dosya Gezgini Aç", "Görünüm", "file_code", "Ctrl+4"),
+                cmd("open_drawer", "Çalışma Alanı Çekmecesini Aç", "Panel", "sliders", "Ctrl+B"),
+                cmd("new_tab", "Yeni Kod Sekmesi Oluştur", "Editör", "plus", "Ctrl+N"),
+                cmd("toggle_modal", "Kaydetme Diyaloğunu Göster", "Dosya", "layers", "Ctrl+S"),
+                cmd("run_race", "Yay Fiziği Yarışını Başlat", "Animasyon", "zap", "Space"),
+            ],
+        );
     }
 
     fn push_toast(&mut self, kind: &str, text: impl Into<String>) {
@@ -300,6 +377,124 @@ impl ShowcaseApp {
         b.set_bool("app.chip1", self.chip_selected[1]);
         b.set_bool("app.chip2", self.chip_selected[2]);
         b.set_str("app.form_notes", self.form_notes.clone());
+
+        // Stage 3 bindings
+        b.set_bool("app.cmd_open", self.cmd_open);
+        b.set_num("app.split_sidebar", self.split_sidebar as f64);
+        b.set_num("app.split_editor_v", self.split_editor_v as f64);
+        b.set_str("app.selected_file", self.selected_file.clone());
+        b.set_str("app.active_tab", self.active_tab.clone());
+        b.set_str("app.sort_col", self.sort_col.clone());
+        b.set_bool("app.sort_asc", self.sort_asc);
+        b.set_str("app.code_content", self.code_content.clone());
+        b.set_str("app.code_lang", self.code_lang.clone());
+        b.set_num("app.code_line", self.code_line as f64);
+        b.set_str(
+            "app.editor_pos",
+            format!("Satır {}  ·  UTF-8  ·  {}", self.code_line + 1, self.code_lang.to_uppercase()),
+        );
+
+        // Tree items
+        let mut tree = Vec::new();
+        let add_tree = |v: &mut Vec<HashMap<String, UiValue>>, id: &str, lbl: &str, d: usize, dir: bool, exp: bool, badge: &str| {
+            let mut m = HashMap::new();
+            m.insert("id".into(), UiValue::String(id.into()));
+            m.insert("label".into(), UiValue::String(lbl.into()));
+            m.insert("depth".into(), UiValue::Number(d as f64));
+            m.insert("is_dir".into(), UiValue::Bool(dir));
+            m.insert("expanded".into(), UiValue::Bool(exp));
+            if !badge.is_empty() {
+                m.insert("badge".into(), UiValue::String(badge.into()));
+            }
+            v.push(m);
+        };
+        add_tree(&mut tree, "crates", "crates", 0, true, self.tree_expanded[0], "8");
+        if self.tree_expanded[0] {
+            add_tree(&mut tree, "tessera-ui", "tessera-ui", 1, true, self.tree_expanded[1], "");
+            if self.tree_expanded[1] {
+                add_tree(&mut tree, "runtime.rs", "runtime.rs", 2, false, false, "M");
+                add_tree(&mut tree, "widgets_editor.rs", "widgets_editor.rs", 2, false, false, "A");
+                add_tree(&mut tree, "loader.rs", "loader.rs", 2, false, false, "");
+            }
+            add_tree(&mut tree, "tessera-theme", "tessera-theme", 1, true, self.tree_expanded[2], "");
+            if self.tree_expanded[2] {
+                add_tree(&mut tree, "theme.rs", "lib.rs", 2, false, false, "");
+            }
+        }
+        add_tree(&mut tree, "showcase.tess", "showcase.tess", 0, false, false, "DSL");
+        add_tree(&mut tree, "Cargo.toml", "Cargo.toml", 0, false, false, "");
+        b.set_list("app.tree_items", tree);
+
+        // Breadcrumbs
+        let crumb = |lbl: &str, val: &str, ic: &str| {
+            let mut m = HashMap::new();
+            m.insert("label".into(), UiValue::String(lbl.into()));
+            m.insert("value".into(), UiValue::String(val.into()));
+            if !ic.is_empty() {
+                m.insert("icon".into(), UiValue::String(ic.into()));
+            }
+            m
+        };
+        b.set_list(
+            "app.crumbs",
+            vec![
+                crumb("tessera", "root", "folder"),
+                crumb("crates", "crates", ""),
+                crumb("tessera-ui", "tessera-ui", ""),
+                crumb(&self.selected_file, &self.selected_file, "file_code"),
+            ],
+        );
+
+        // Tabs
+        let tabs: Vec<HashMap<String, UiValue>> = self
+            .open_tabs
+            .iter()
+            .map(|(id, lbl, dirty)| {
+                let mut m = HashMap::new();
+                m.insert("id".into(), UiValue::String(id.clone()));
+                m.insert("label".into(), UiValue::String(lbl.clone()));
+                m.insert("icon".into(), UiValue::String("file_code".into()));
+                m.insert("dirty".into(), UiValue::Bool(*dirty));
+                m.insert("closable".into(), UiValue::Bool(true));
+                m
+            })
+            .collect();
+        b.set_list("app.open_tabs", tabs);
+
+        // Sortable multi-select file table rows
+        let mut raw_rows = vec![
+            ("runtime.rs", "Rust Kaynak", "118 KB", 3280i32),
+            ("widgets_editor.rs", "Editör Modülü", "24 KB", 640),
+            ("widgets_ext.rs", "UI Bileşenleri", "19 KB", 510),
+            ("showcase.tess", "Tessera DSL", "22 KB", 590),
+            ("theme.rs", "Pastel Tema", "15 KB", 412),
+        ];
+        raw_rows.sort_by(|a, b| {
+            let ord = match self.sort_col.as_str() {
+                "kind" => a.1.cmp(b.1),
+                "size" | "lines" => a.3.cmp(&b.3),
+                _ => a.0.cmp(b.0),
+            };
+            if self.sort_asc { ord } else { ord.reverse() }
+        });
+        let rows: Vec<HashMap<String, UiValue>> = raw_rows
+            .into_iter()
+            .map(|(name, kind, sz, lines)| {
+                let mut m = HashMap::new();
+                m.insert("id".into(), UiValue::String(name.into()));
+                m.insert("name".into(), UiValue::String(name.into()));
+                m.insert("kind".into(), UiValue::String(kind.into()));
+                m.insert("size".into(), UiValue::String(sz.into()));
+                m.insert("lines".into(), UiValue::String(lines.to_string()));
+                m.insert("icon".into(), UiValue::String("file_code".into()));
+                m.insert(
+                    "selected".into(),
+                    UiValue::Bool(self.selected_rows.iter().any(|r| r == name)),
+                );
+                m
+            })
+            .collect();
+        b.set_list("app.table_rows", rows);
 
         b.set_num("app.slider_a", self.slider_a as f64);
         b.set_str("app.slider_a_lbl", format!("{}%", self.slider_a.round() as i32));
@@ -393,7 +588,7 @@ impl ShowcaseApp {
             "app.win_close" => self.close_requested = true,
             "app.set_page" => {
                 if let Some(p) = act.arg_usize(0) {
-                    self.page = p.min(3);
+                    self.page = p.min(4);
                 }
             }
             "app.set_theme" => {
@@ -591,6 +786,101 @@ impl ShowcaseApp {
                     self.form_notes = s.to_string();
                 }
             }
+            "app.open_cmd" => self.cmd_open = true,
+            "app.close_cmd" => self.cmd_open = false,
+            "app.run_cmd" => {
+                let id = act.arg_str(0).unwrap_or("").to_string();
+                self.cmd_open = false;
+                match id.as_str() {
+                    "theme_next" => {
+                        let next = (self.theme_id + 1) % 5;
+                        self.apply_theme_by_id(next, Some(window));
+                    }
+                    "page_editor" => self.page = 4,
+                    "open_drawer" => self.drawer_open = true,
+                    "new_tab" => {
+                        let idx = self.open_tabs.len() + 1;
+                        let name = format!("yeni_{idx}.tess");
+                        self.open_tabs.push((name.clone(), name.clone(), true));
+                        self.active_tab = name;
+                    }
+                    "toggle_modal" => self.modal_open = true,
+                    "run_race" => {
+                        self.page = 1;
+                        self.race_target = if self.race_target < 0.5 { 1.0 } else { 0.0 };
+                        for s in &mut self.race_springs {
+                            s.set_target(self.race_target);
+                        }
+                    }
+                    _ => {}
+                }
+                self.push_toast("ok", format!("Komut çalıştırıldı: {id}"));
+            }
+            "app.set_split_sidebar" => {
+                if let Some(r) = act.arg_f32(0) {
+                    self.split_sidebar = r;
+                }
+            }
+            "app.set_split_editor_v" => {
+                if let Some(r) = act.arg_f32(0) {
+                    self.split_editor_v = r;
+                }
+            }
+            "app.toggle_tree" => {
+                if let Some(id) = act.arg_str(0) {
+                    match id {
+                        "crates" => self.tree_expanded[0] = !self.tree_expanded[0],
+                        "tessera-ui" => self.tree_expanded[1] = !self.tree_expanded[1],
+                        "tessera-theme" => self.tree_expanded[2] = !self.tree_expanded[2],
+                        _ => {}
+                    }
+                }
+            }
+            "app.select_file" => {
+                if let Some(id) = act.arg_str(0) {
+                    self.select_editor_file(id);
+                }
+            }
+            "app.close_tab" => {
+                if let Some(id) = act.arg_str(0) {
+                    self.open_tabs.retain(|(tid, _, _)| tid != id);
+                    if self.active_tab == id {
+                        if let Some((first, _, _)) = self.open_tabs.first() {
+                            self.active_tab = first.clone();
+                        }
+                    }
+                }
+            }
+            "app.add_tab" => {
+                let n = self.open_tabs.len() + 1;
+                let id = format!("mod_{n}.tess");
+                self.open_tabs.push((id.clone(), id.clone(), true));
+                self.select_editor_file(&id);
+            }
+            "app.sort_table" => {
+                if let Some(col) = act.arg_str(0) {
+                    if self.sort_col == col {
+                        self.sort_asc = !self.sort_asc;
+                    } else {
+                        self.sort_col = col.to_string();
+                        self.sort_asc = true;
+                    }
+                }
+            }
+            "app.select_table_row" => {
+                if let Some(row_id) = act.arg_str(0) {
+                    if let Some(pos) = self.selected_rows.iter().position(|r| r == row_id) {
+                        self.selected_rows.remove(pos);
+                    } else {
+                        self.selected_rows.push(row_id.to_string());
+                    }
+                }
+            }
+            "app.set_code" => {
+                if let Some(s) = act.arg_str(0) {
+                    self.code_content = s.to_string();
+                }
+            }
             "app.toast" => {
                 let kind = act.arg_str(0).unwrap_or("info").to_string();
                 let msg = act.arg_str(1).unwrap_or("Bildirim").to_string();
@@ -599,6 +889,21 @@ impl ShowcaseApp {
             _ => {}
         }
     }
+    fn select_editor_file(&mut self, id: &str) {
+        self.selected_file = id.to_string();
+        self.active_tab = id.to_string();
+        if !self.open_tabs.iter().any(|(tid, _, _)| tid == id) {
+            self.open_tabs.push((id.to_string(), id.to_string(), false));
+        }
+        if id.ends_with(".tess") {
+            self.code_lang = "tess".to_string();
+            self.code_content = "// Declarative .tess bileşen örneği\nwindow(\"Pastel IDE\") {\n    bg: theme.void\n    split_pane {\n        direction: \"horizontal\"\n        ratio: 0.25\n        tree_view(app.selected_file) { items: app.tree_items }\n        code_view(app.code) { language: \"tess\", editable: true }\n    }\n}".to_string();
+        } else {
+            self.code_lang = "rust".to_string();
+            self.code_content = "// Tessera UI — Fine-Grained Reactive Spring Engine\npub struct SpringConfig {\n    pub stiffness: f32,\n    pub damping: f32,\n}\n\npub fn apply_pastel_theme(theme: &mut Theme) {\n    // Parlak pastel tasarım kimliği: ferah yüzeyler & ince konturlar\n    let accent = Color::hex(0x6D7AF2);\n    let surface = \"Pastel Atelier\";\n    theme.palette.accent = accent;\n    let fps = 120.0;\n}".to_string();
+        }
+    }
+
     fn apply_theme_by_id(&mut self, id: usize, window: Option<&WindowController>) {
         self.theme_id = id.min(4);
         let is_dark = match self.theme_id {
@@ -703,6 +1008,7 @@ impl ShowcaseApp {
         drawer_open: bool,
         select_open: bool,
         ctx_open: bool,
+        cmd_open: bool,
         focus_tabs: usize,
     ) {
         let mut renderer =
@@ -710,11 +1016,12 @@ impl ShowcaseApp {
         let silk = renderer.register_fragment_shader("pastel_silk", PASTEL_SILK_WGSL);
         self.shaders.insert("pastel_silk".into(), silk);
 
-        self.page = page.min(3);
+        self.page = page.min(4);
         self.modal_open = modal_open;
         self.drawer_open = drawer_open;
         self.select_open_preview = select_open;
         self.ctx_open = ctx_open;
+        self.cmd_open = cmd_open;
         self.apply_theme_by_id(theme_id, None);
         if self.page == 1 {
             self.race_target = 0.68;
@@ -787,6 +1094,7 @@ impl TesseraApp for ShowcaseApp {
     }
 
     fn on_modifiers(&mut self, modifiers: Modifiers, _window: &WindowController) {
+        self.modifiers = modifiers;
         self.ui.on_modifiers(modifiers);
     }
 
@@ -804,6 +1112,14 @@ impl TesseraApp for ShowcaseApp {
         }
         if consumed || state != KeyState::Pressed {
             return;
+        }
+        if self.modifiers.ctrl {
+            if let Key::Character(ref s) = key {
+                if s.eq_ignore_ascii_case("k") {
+                    self.cmd_open = !self.cmd_open;
+                    return;
+                }
+            }
         }
         match key {
             Key::Space if self.page == 1 => {
@@ -887,6 +1203,7 @@ fn main() {
         let drawer_open = args.iter().any(|a| a == "--drawer");
         let select_open = args.iter().any(|a| a == "--select-open");
         let ctx_open = args.iter().any(|a| a == "--ctx-open");
+        let cmd_open = args.iter().any(|a| a == "--cmd-open");
 
         ShowcaseApp::new().render_headless_snapshot(
             &out_path,
@@ -898,6 +1215,7 @@ fn main() {
             drawer_open,
             select_open,
             ctx_open,
+            cmd_open,
             focus_tabs,
         );
         return;

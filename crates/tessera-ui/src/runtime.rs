@@ -25,6 +25,12 @@ use crate::loader::{
 use crate::tree::{AlignKind, AnchorKind, NodeId, ScopeId, UiNode, UiTree, WidgetKind};
 use crate::value::{ActionEvent, Bindings, UiValue};
 use crate::widget::{CustomWidget, WidgetRegistry};
+use crate::widgets_editor::{
+    breadcrumb_hit_test, code_view_hit_test, command_palette_rect, draw_breadcrumb, draw_code_view,
+    draw_command_palette, draw_split_handle, draw_table, draw_tabs, draw_tree_view,
+    filter_commands, split_pane_rects, table_hit_test, tabs_hit_test, tree_view_hit_test, TableHit,
+    TabsHit, CODE_LINE_H, TABLE_HEADER_H, TABLE_ROW_H, TREE_ROW_H,
+};
 use crate::widgets_ext::{
     context_menu_rect, cursor_to_line_col, dialog_panel_rect, draw_callout,
     draw_context_menu_popup, draw_kbd_pill, draw_select_popup, draw_skeleton_widget,
@@ -135,6 +141,7 @@ pub struct TessRuntime {
     open_select: Option<NodeId>,
     dragging_slider: Option<NodeId>,
     dragging_scrollbar: Option<NodeId>,
+    dragging_splitter: Option<NodeId>,
     hover_start: Instant,
     clock: f32,
     active_theme: Theme,
@@ -235,6 +242,7 @@ impl TessRuntime {
             open_select: None,
             dragging_slider: None,
             dragging_scrollbar: None,
+            dragging_splitter: None,
             hover_start: Instant::now(),
             clock: 0.0,
             active_theme: *init_bindings.theme(),
@@ -281,8 +289,28 @@ impl TessRuntime {
 
     /// Returns the desired OS mouse cursor icon for the current hover/drag state.
     pub fn cursor_icon(&self) -> CursorIcon {
+        if let Some(sp_id) = self.dragging_splitter {
+            if let Some(n) = self.tree.get(sp_id) {
+                if let WidgetKind::SplitPane { vertical, .. } = n.widget {
+                    return if vertical {
+                        CursorIcon::NsResize
+                    } else {
+                        CursorIcon::EwResize
+                    };
+                }
+            }
+        }
         if self.dragging_slider.is_some() || self.dragging_scrollbar.is_some() {
             return CursorIcon::Grabbing;
+        }
+        if let Some(root_id) = self.tree.root {
+            if let Some((_, vertical)) = self.find_split_handle_at(root_id, self.cursor) {
+                return if vertical {
+                    CursorIcon::NsResize
+                } else {
+                    CursorIcon::EwResize
+                };
+            }
         }
         let Some(hid) = self.hovered else {
             return CursorIcon::Default;
@@ -295,6 +323,7 @@ impl TessRuntime {
         }
         match &n.widget {
             WidgetKind::TextInput { .. } | WidgetKind::TextArea { .. } => CursorIcon::Text,
+            WidgetKind::CodeView { editable: true, .. } => CursorIcon::Text,
             WidgetKind::Slider { .. } => CursorIcon::Grab,
             WidgetKind::Custom { widget, .. } => widget.cursor_icon(),
             _ if n.is_interactive() => CursorIcon::Pointer,
@@ -495,7 +524,13 @@ impl TessRuntime {
 
         // Step sparse per-node visual & control springs
         animating |= self.step_visual_springs(root_id, dt);
-        if self.open_select.is_some() {
+        if self.open_select.is_some()
+            || self
+                .tree
+                .root
+                .and_then(|r| self.find_open_command_palette(r))
+                .is_some()
+        {
             animating = true;
         }
         if let Some(fid) = self.focused {
@@ -504,6 +539,7 @@ impl TessRuntime {
                 Some(
                     WidgetKind::TextInput { .. }
                         | WidgetKind::TextArea { .. }
+                        | WidgetKind::CodeView { editable: true, .. }
                         | WidgetKind::Stepper {
                             editing_text: Some(_),
                             ..
@@ -595,6 +631,34 @@ impl TessRuntime {
                         }
                     }
                 }
+                if let Some(sp_id) = self.dragging_splitter {
+                    self.drag_splitter_to(sp_id, pos, bindings, &mut actions);
+                    return (true, actions);
+                }
+                // Update hover highlight inside open CommandPalette
+                if let Some(cp_id) = self.find_open_command_palette(root_id) {
+                    if let Some(n) = self.tree.get_mut(cp_id) {
+                        if let WidgetKind::CommandPalette {
+                            open: true,
+                            items,
+                            query,
+                            highlighted,
+                            ..
+                        } = &mut n.widget
+                        {
+                            let filtered = filter_commands(items, query);
+                            let pr = command_palette_rect(self.last_viewport, filtered.len());
+                            let list_y = pr.y + 56.0;
+                            if pr.contains(pos) && pos.y >= list_y && !filtered.is_empty() {
+                                let idx = ((pos.y - list_y) / 38.0).floor() as usize;
+                                if idx < filtered.len().min(7) {
+                                    *highlighted = idx;
+                                }
+                            }
+                            return (true, actions);
+                        }
+                    }
+                }
                 if let Some(sid) = self.dragging_scrollbar {
                     self.drag_scrollbar_to(sid, pos.y);
                     return (true, actions);
@@ -623,6 +687,7 @@ impl TessRuntime {
                 self.pressed = None;
                 self.dragging_slider = None;
                 self.dragging_scrollbar = None;
+                self.dragging_splitter = None;
                 (false, actions)
             }
             PointerEvent::Pressed {
@@ -659,6 +724,12 @@ impl TessRuntime {
             } => {
                 self.cursor = position;
 
+                // Priority 0: Open CommandPalette
+                if let Some(cp_id) = self.find_open_command_palette(root_id) {
+                    self.handle_open_command_palette_click(cp_id, position, bindings, &mut actions);
+                    return (true, actions);
+                }
+
                 // Priority 1: Open Select dropdown popup
                 if let Some(sel_id) = self.open_select {
                     let outcome = self.handle_open_select_click(sel_id, position, bindings, &mut actions);
@@ -690,6 +761,12 @@ impl TessRuntime {
                             return (true, actions);
                         }
                     }
+                }
+
+                // Check SplitPane drag handle hit
+                if let Some((sp_id, _)) = self.find_split_handle_at(root_id, position) {
+                    self.dragging_splitter = Some(sp_id);
+                    return (true, actions);
                 }
 
                 // Check draggable scrollbar thumb/track hit first.
@@ -740,6 +817,11 @@ impl TessRuntime {
                                 rect: Rect,
                                 dismissible: bool,
                             },
+                            TreeView,
+                            Breadcrumb,
+                            Table,
+                            Tabs,
+                            CodeView,
                             Slider,
                             ToggleBool(bool),
                             Custom(Rect),
@@ -792,6 +874,11 @@ impl TessRuntime {
                                     rect: n.rect,
                                     dismissible: *dismissible,
                                 },
+                                WidgetKind::TreeView { .. } => PressAction::TreeView,
+                                WidgetKind::Breadcrumb { .. } => PressAction::Breadcrumb,
+                                WidgetKind::Table { .. } => PressAction::Table,
+                                WidgetKind::Tabs { .. } => PressAction::Tabs,
+                                WidgetKind::CodeView { .. } => PressAction::CodeView,
                                 WidgetKind::Slider { .. } => PressAction::Slider,
                                 WidgetKind::Toggle { checked, .. }
                                 | WidgetKind::Checkbox { checked, .. } => {
@@ -969,6 +1056,162 @@ impl TessRuntime {
                                 }
                                 return (true, actions);
                             }
+                            PressAction::TreeView => {
+                                self.focused = Some(hit_id);
+                                self.focus_visible = false;
+                                let hit = self.tree.get(hit_id).and_then(|n| {
+                                    if let WidgetKind::TreeView {
+                                        items, scroll_y, ..
+                                    } = &n.widget
+                                    {
+                                        tree_view_hit_test(n.rect, items, *scroll_y, position)
+                                    } else {
+                                        None
+                                    }
+                                });
+                                if let Some((item_id, is_toggle)) = hit {
+                                    if is_toggle {
+                                        self.fire_node_toggle(
+                                            hit_id,
+                                            UiValue::String(item_id),
+                                            bindings,
+                                            &mut actions,
+                                        );
+                                    } else {
+                                        if let Some(n) = self.tree.get_mut(hit_id) {
+                                            if let WidgetKind::TreeView { selected, .. } = &mut n.widget {
+                                                *selected = item_id.clone();
+                                            }
+                                        }
+                                        self.fire_node_change(
+                                            hit_id,
+                                            UiValue::String(item_id),
+                                            bindings,
+                                            &mut actions,
+                                        );
+                                    }
+                                }
+                                return (true, actions);
+                            }
+                            PressAction::Breadcrumb => {
+                                let hit = self.tree.get(hit_id).and_then(|n| {
+                                    if let WidgetKind::Breadcrumb { items } = &n.widget {
+                                        breadcrumb_hit_test(n.rect, items, position, measurer)
+                                    } else {
+                                        None
+                                    }
+                                });
+                                if let Some(val) = hit {
+                                    self.fire_node_change(
+                                        hit_id,
+                                        UiValue::String(val),
+                                        bindings,
+                                        &mut actions,
+                                    );
+                                }
+                                return (true, actions);
+                            }
+                            PressAction::Table => {
+                                self.focused = Some(hit_id);
+                                self.focus_visible = false;
+                                let hit = self.tree.get(hit_id).and_then(|n| {
+                                    if let WidgetKind::Table {
+                                        columns,
+                                        rows,
+                                        multi_select,
+                                        scroll_y,
+                                        ..
+                                    } = &n.widget
+                                    {
+                                        table_hit_test(
+                                            n.rect,
+                                            columns,
+                                            rows,
+                                            *multi_select,
+                                            *scroll_y,
+                                            position,
+                                        )
+                                    } else {
+                                        None
+                                    }
+                                });
+                                match hit {
+                                    Some(TableHit::Header(col_key)) => {
+                                        self.fire_node_sort(
+                                            hit_id,
+                                            UiValue::String(col_key),
+                                            bindings,
+                                            &mut actions,
+                                        );
+                                    }
+                                    Some(TableHit::Row(row_id)) => {
+                                        self.fire_node_change(
+                                            hit_id,
+                                            UiValue::String(row_id),
+                                            bindings,
+                                            &mut actions,
+                                        );
+                                    }
+                                    None => {}
+                                }
+                                return (true, actions);
+                            }
+                            PressAction::Tabs => {
+                                let hit = self.tree.get(hit_id).and_then(|n| {
+                                    if let WidgetKind::Tabs { items, addable, .. } = &n.widget {
+                                        tabs_hit_test(n.rect, items, *addable, position, measurer)
+                                    } else {
+                                        None
+                                    }
+                                });
+                                match hit {
+                                    Some(TabsHit::Select(tab_id)) => {
+                                        self.fire_node_change(
+                                            hit_id,
+                                            UiValue::String(tab_id),
+                                            bindings,
+                                            &mut actions,
+                                        );
+                                    }
+                                    Some(TabsHit::Close(tab_id)) => {
+                                        self.fire_node_close_val(
+                                            hit_id,
+                                            UiValue::String(tab_id),
+                                            bindings,
+                                            &mut actions,
+                                        );
+                                    }
+                                    Some(TabsHit::Add) => {
+                                        self.fire_node_add(hit_id, bindings, &mut actions);
+                                    }
+                                    None => {}
+                                }
+                                return (true, actions);
+                            }
+                            PressAction::CodeView => {
+                                self.focused = Some(hit_id);
+                                self.focus_visible = false;
+                                if let Some(n) = self.tree.get_mut(hit_id) {
+                                    let r = n.rect;
+                                    let fs = n.style.font_size;
+                                    if let WidgetKind::CodeView {
+                                        value,
+                                        active_line,
+                                        cursor,
+                                        scroll_y,
+                                        ..
+                                    } = &mut n.widget
+                                    {
+                                        if let Some((li, cur)) =
+                                            code_view_hit_test(r, value, *scroll_y, fs, position, measurer)
+                                        {
+                                            *active_line = li;
+                                            *cursor = cur;
+                                        }
+                                    }
+                                }
+                                return (true, actions);
+                            }
                             PressAction::Slider => {
                                 self.focused = Some(hit_id);
                                 self.focus_visible = false;
@@ -1024,6 +1267,7 @@ impl TessRuntime {
                 self.cursor = position;
                 self.dragging_slider = None;
                 self.dragging_scrollbar = None;
+                self.dragging_splitter = None;
                 let Some(pid) = self.pressed.take() else {
                     return (false, actions);
                 };
@@ -1048,6 +1292,12 @@ impl TessRuntime {
                             | WidgetKind::TextArea { .. }
                             | WidgetKind::Stepper { .. }
                             | WidgetKind::Select { .. }
+                            | WidgetKind::SplitPane { .. }
+                            | WidgetKind::TreeView { .. }
+                            | WidgetKind::Breadcrumb { .. }
+                            | WidgetKind::Table { .. }
+                            | WidgetKind::Tabs { .. }
+                            | WidgetKind::CodeView { .. }
                     );
                     if !node.style.disabled && is_click_widget && node.rect.contains(position) {
                         if let Some(expr) = node.on_click.clone() {
@@ -1060,18 +1310,47 @@ impl TessRuntime {
                 (false, actions)
             }
             PointerEvent::Wheel { delta_y, .. } => {
-                // Allow vertical scrolling inside a hovered TextArea
+                // Allow vertical scrolling inside hovered TextArea, TreeView, Table, or CodeView
                 if let Some(hid) = self.hovered {
                     if let Some(n) = self.tree.get_mut(hid) {
-                        if let WidgetKind::TextArea { value, scroll_y, .. } = &mut n.widget {
-                            let line_h = (n.style.font_size * 1.44).round().max(16.0);
-                            let lines = value.split('\n').count().max(1) as f32;
-                            let content_h = lines * line_h + n.layout.pad_y * 2.0;
-                            let max_s = (content_h - n.rect.height).max(0.0);
-                            if max_s > 0.5 {
-                                *scroll_y = (*scroll_y - delta_y * 1.2).clamp(0.0, max_s);
-                                return (true, actions);
+                        match &mut n.widget {
+                            WidgetKind::TextArea { value, scroll_y, .. } => {
+                                let line_h = (n.style.font_size * 1.44).round().max(16.0);
+                                let lines = value.split('\n').count().max(1) as f32;
+                                let content_h = lines * line_h + n.layout.pad_y * 2.0;
+                                let max_s = (content_h - n.rect.height).max(0.0);
+                                if max_s > 0.5 {
+                                    *scroll_y = (*scroll_y - delta_y * 1.2).clamp(0.0, max_s);
+                                    return (true, actions);
+                                }
                             }
+                            WidgetKind::TreeView { items, scroll_y, .. } => {
+                                let content_h = items.len() as f32 * TREE_ROW_H + 8.0;
+                                let max_s = (content_h - n.rect.height).max(0.0);
+                                if max_s > 0.5 {
+                                    *scroll_y = (*scroll_y - delta_y * 1.2).clamp(0.0, max_s);
+                                    return (true, actions);
+                                }
+                            }
+                            WidgetKind::Table { rows, scroll_y, .. } => {
+                                let content_h = rows.len() as f32 * TABLE_ROW_H;
+                                let body_h = (n.rect.height - TABLE_HEADER_H).max(1.0);
+                                let max_s = (content_h - body_h).max(0.0);
+                                if max_s > 0.5 {
+                                    *scroll_y = (*scroll_y - delta_y * 1.2).clamp(0.0, max_s);
+                                    return (true, actions);
+                                }
+                            }
+                            WidgetKind::CodeView { value, scroll_y, .. } => {
+                                let lines = value.split('\n').count().max(1) as f32;
+                                let content_h = lines * CODE_LINE_H + 16.0;
+                                let max_s = (content_h - n.rect.height).max(0.0);
+                                if max_s > 0.5 {
+                                    *scroll_y = (*scroll_y - delta_y * 1.2).clamp(0.0, max_s);
+                                    return (true, actions);
+                                }
+                            }
+                            _ => {}
                         }
                     }
                 }
@@ -1114,6 +1393,25 @@ impl TessRuntime {
         };
         if text.is_empty() {
             return (false, actions);
+        }
+        if let Some(root_id) = self.tree.root {
+            if let Some(cp_id) = self.find_open_command_palette(root_id) {
+                if let Some(n) = self.tree.get_mut(cp_id) {
+                    if let WidgetKind::CommandPalette {
+                        open: true,
+                        query,
+                        highlighted,
+                        ..
+                    } = &mut n.widget
+                    {
+                        for ch in text.chars().filter(|c| !c.is_control()) {
+                            query.push(ch);
+                        }
+                        *highlighted = 0;
+                        return (true, actions);
+                    }
+                }
+            }
         }
         if let Some(sel_id) = self.open_select {
             if let Some(n) = self.tree.get_mut(sel_id) {
@@ -1197,6 +1495,15 @@ impl TessRuntime {
             return (false, actions);
         }
 
+        // Priority 0: Open `CommandPalette` fuzzy search & navigation
+        if let Some(root_id) = self.tree.root {
+            if let Some(cp_id) = self.find_open_command_palette(root_id) {
+                if self.handle_open_command_palette_key(cp_id, &key, bindings, &mut actions) {
+                    return (true, actions);
+                }
+            }
+        }
+
         // Priority 1: Keyboard navigation & live search inside open `Select` dropdown
         if let Some(sel_id) = self.open_select {
             if self.handle_open_select_key(sel_id, &key, bindings, &mut actions) {
@@ -1246,6 +1553,14 @@ impl TessRuntime {
                     return (true, actions);
                 }
             }
+        }
+
+        // Focused `CodeView` editable keyboard input
+        if matches!(
+            self.tree.get(fid).map(|n| &n.widget),
+            Some(WidgetKind::CodeView { editable: true, .. })
+        ) {
+            return self.handle_codeview_key(fid, key, bindings, actions);
         }
 
         // Focused `TextArea` multiline editing
@@ -1598,6 +1913,352 @@ impl TessRuntime {
         if let Some(expr) = on_close {
             self.execute_event_expr(&expr, scope, bindings, None, actions);
         }
+    }
+
+    fn fire_node_close_val(
+        &mut self,
+        id: NodeId,
+        val: UiValue,
+        bindings: &Bindings,
+        actions: &mut Vec<ActionEvent>,
+    ) {
+        let Some(n) = self.tree.get(id) else {
+            return;
+        };
+        let on_close = n.on_close.clone();
+        let scope = n.scope;
+        if let Some(expr) = on_close {
+            self.execute_event_expr(&expr, scope, bindings, Some(val), actions);
+        }
+    }
+
+    fn fire_node_toggle(
+        &mut self,
+        id: NodeId,
+        val: UiValue,
+        bindings: &Bindings,
+        actions: &mut Vec<ActionEvent>,
+    ) {
+        let Some(n) = self.tree.get(id) else {
+            return;
+        };
+        let on_toggle = n.on_toggle.clone();
+        let scope = n.scope;
+        if let Some(expr) = on_toggle {
+            self.execute_event_expr(&expr, scope, bindings, Some(val), actions);
+        }
+    }
+
+    fn fire_node_sort(
+        &mut self,
+        id: NodeId,
+        val: UiValue,
+        bindings: &Bindings,
+        actions: &mut Vec<ActionEvent>,
+    ) {
+        let Some(n) = self.tree.get(id) else {
+            return;
+        };
+        let on_sort = n.on_sort.clone();
+        let scope = n.scope;
+        if let Some(expr) = on_sort {
+            self.execute_event_expr(&expr, scope, bindings, Some(val), actions);
+        }
+    }
+
+    fn fire_node_add(
+        &mut self,
+        id: NodeId,
+        bindings: &Bindings,
+        actions: &mut Vec<ActionEvent>,
+    ) {
+        let Some(n) = self.tree.get(id) else {
+            return;
+        };
+        let on_add = n.on_add.clone();
+        let scope = n.scope;
+        if let Some(expr) = on_add {
+            self.execute_event_expr(&expr, scope, bindings, None, actions);
+        }
+    }
+
+    fn find_split_handle_at(&self, id: NodeId, pos: Point) -> Option<(NodeId, bool)> {
+        let n = self.tree.get(id)?;
+        for &c in n.children.iter().rev() {
+            if let Some(found) = self.find_split_handle_at(c, pos) {
+                return Some(found);
+            }
+        }
+        if let WidgetKind::SplitPane {
+            vertical,
+            ratio,
+            min_first,
+            min_second,
+        } = n.widget
+        {
+            let (_, handle, _) = split_pane_rects(n.rect, vertical, ratio, min_first, min_second);
+            if handle.inflate(3.0).contains(pos) {
+                return Some((id, vertical));
+            }
+        }
+        None
+    }
+
+    fn drag_splitter_to(
+        &mut self,
+        sp_id: NodeId,
+        pos: Point,
+        bindings: &Bindings,
+        actions: &mut Vec<ActionEvent>,
+    ) {
+        let next_ratio = {
+            let Some(n) = self.tree.get_mut(sp_id) else {
+                return;
+            };
+            let WidgetKind::SplitPane {
+                vertical,
+                ratio,
+                min_first,
+                min_second,
+            } = &mut n.widget
+            else {
+                return;
+            };
+            let total = if *vertical { n.rect.height } else { n.rect.width };
+            let usable = (total - 6.0).max(1.0);
+            let raw = if *vertical {
+                (pos.y - n.rect.y) / usable
+            } else {
+                (pos.x - n.rect.x) / usable
+            };
+            let min_r = (*min_first / usable).clamp(0.05, 0.85);
+            let max_r = (1.0 - *min_second / usable).clamp(min_r, 0.95);
+            *ratio = raw.clamp(min_r, max_r);
+            *ratio
+        };
+        self.layout_dirty = true;
+        self.fire_node_change(sp_id, UiValue::Number(next_ratio as f64), bindings, actions);
+    }
+
+    fn find_open_command_palette(&self, id: NodeId) -> Option<NodeId> {
+        let n = self.tree.get(id)?;
+        for &c in n.children.iter().rev() {
+            if let Some(found) = self.find_open_command_palette(c) {
+                return Some(found);
+            }
+        }
+        if matches!(n.widget, WidgetKind::CommandPalette { open: true, .. }) {
+            Some(id)
+        } else {
+            None
+        }
+    }
+
+    fn handle_open_command_palette_click(
+        &mut self,
+        cp_id: NodeId,
+        pos: Point,
+        bindings: &Bindings,
+        actions: &mut Vec<ActionEvent>,
+    ) {
+        let Some(n) = self.tree.get(cp_id) else {
+            return;
+        };
+        let WidgetKind::CommandPalette { items, query, .. } = &n.widget else {
+            return;
+        };
+        let filtered = filter_commands(items, query);
+        let pr = command_palette_rect(self.last_viewport, filtered.len());
+        if !pr.contains(pos) {
+            self.fire_node_close(cp_id, bindings, actions);
+            return;
+        }
+        let list_y = pr.y + 56.0;
+        if pos.y >= list_y && !filtered.is_empty() {
+            let idx = ((pos.y - list_y) / 38.0).floor() as usize;
+            if let Some(&item_idx) = filtered.get(idx) {
+                let chosen = items[item_idx].id.clone();
+                self.fire_node_change(cp_id, UiValue::String(chosen), bindings, actions);
+                self.fire_node_close(cp_id, bindings, actions);
+            }
+        }
+    }
+
+    fn handle_open_command_palette_key(
+        &mut self,
+        cp_id: NodeId,
+        key: &Key,
+        bindings: &Bindings,
+        actions: &mut Vec<ActionEvent>,
+    ) -> bool {
+        let Some(n) = self.tree.get_mut(cp_id) else {
+            return false;
+        };
+        let WidgetKind::CommandPalette {
+            items,
+            query,
+            highlighted,
+            ..
+        } = &mut n.widget
+        else {
+            return false;
+        };
+        let filtered = filter_commands(items, query);
+        let vis_len = filtered.len().min(7);
+        match key {
+            Key::Escape => {
+                query.clear();
+                self.fire_node_close(cp_id, bindings, actions);
+                true
+            }
+            Key::ArrowDown => {
+                if vis_len > 0 {
+                    *highlighted = (*highlighted + 1) % vis_len;
+                }
+                true
+            }
+            Key::ArrowUp => {
+                if vis_len > 0 {
+                    *highlighted = (*highlighted + vis_len - 1) % vis_len;
+                }
+                true
+            }
+            Key::Enter => {
+                let chosen = filtered.get(*highlighted).map(|&idx| items[idx].id.clone());
+                query.clear();
+                if let Some(id) = chosen {
+                    self.fire_node_change(cp_id, UiValue::String(id), bindings, actions);
+                }
+                self.fire_node_close(cp_id, bindings, actions);
+                true
+            }
+            Key::Backspace => {
+                query.pop();
+                *highlighted = 0;
+                true
+            }
+            Key::Space => {
+                query.push(' ');
+                *highlighted = 0;
+                true
+            }
+            Key::Character(s) if !self.modifiers.ctrl && !self.modifiers.alt => {
+                for ch in s.chars().filter(|c| !c.is_control()) {
+                    query.push(ch);
+                }
+                *highlighted = 0;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn handle_codeview_key(
+        &mut self,
+        fid: NodeId,
+        key: Key,
+        bindings: &Bindings,
+        mut actions: Vec<ActionEvent>,
+    ) -> (bool, Vec<ActionEvent>) {
+        let (changed, new_val, expr, scope) = {
+            let Some(node) = self.tree.get_mut(fid) else {
+                self.focused = None;
+                return (false, actions);
+            };
+            let WidgetKind::CodeView {
+                value,
+                active_line,
+                cursor,
+                ..
+            } = &mut node.widget
+            else {
+                return (false, actions);
+            };
+            let mut chars: Vec<char> = value.chars().collect();
+            *cursor = (*cursor).min(chars.len());
+            let mut changed = false;
+            match key {
+                Key::Escape => {
+                    self.focused = None;
+                    self.focus_visible = false;
+                    return (true, actions);
+                }
+                Key::ArrowLeft => {
+                    if *cursor > 0 {
+                        *cursor -= 1;
+                    }
+                    *active_line = cursor_to_line_col(value, *cursor).0;
+                    return (true, actions);
+                }
+                Key::ArrowRight => {
+                    if *cursor < chars.len() {
+                        *cursor += 1;
+                    }
+                    *active_line = cursor_to_line_col(value, *cursor).0;
+                    return (true, actions);
+                }
+                Key::ArrowUp => {
+                    let (line, col) = cursor_to_line_col(value, *cursor);
+                    if line > 0 {
+                        *cursor = line_col_to_cursor(value, line - 1, col);
+                        *active_line = line - 1;
+                    }
+                    return (true, actions);
+                }
+                Key::ArrowDown => {
+                    let (line, col) = cursor_to_line_col(value, *cursor);
+                    *cursor = line_col_to_cursor(value, line + 1, col);
+                    *active_line = cursor_to_line_col(value, *cursor).0;
+                    return (true, actions);
+                }
+                Key::Enter => {
+                    chars.insert(*cursor, '\n');
+                    *cursor += 1;
+                    changed = true;
+                }
+                Key::Backspace => {
+                    if *cursor > 0 {
+                        chars.remove(*cursor - 1);
+                        *cursor -= 1;
+                        changed = true;
+                    }
+                }
+                Key::Space => {
+                    chars.insert(*cursor, ' ');
+                    *cursor += 1;
+                    changed = true;
+                }
+                Key::Character(s) if !self.modifiers.ctrl && !self.modifiers.alt => {
+                    for ch in s.chars().filter(|c| !c.is_control()) {
+                        chars.insert(*cursor, ch);
+                        *cursor += 1;
+                        changed = true;
+                    }
+                }
+                _ => return (false, actions),
+            }
+            if changed {
+                let next: String = chars.into_iter().collect();
+                *active_line = cursor_to_line_col(&next, *cursor).0;
+                *value = next.clone();
+                (true, next, node.on_change.clone(), node.scope)
+            } else {
+                (false, String::new(), None, node.scope)
+            }
+        };
+        if changed {
+            if let Some(expr) = expr {
+                self.execute_event_expr(
+                    &expr,
+                    scope,
+                    bindings,
+                    Some(UiValue::String(new_val)),
+                    &mut actions,
+                );
+            }
+            return (true, actions);
+        }
+        (false, actions)
     }
 
     fn close_open_select(&mut self) {
@@ -2496,6 +3157,33 @@ impl TessRuntime {
         }
 
         match widget_disc {
+            ContainerLayout::SplitPane => {
+                let split_info = self.tree.get(id).and_then(|n| {
+                    if let WidgetKind::SplitPane {
+                        vertical,
+                        ratio,
+                        min_first,
+                        min_second,
+                    } = n.widget
+                    {
+                        Some((vertical, ratio, min_first, min_second))
+                    } else {
+                        None
+                    }
+                });
+                if let Some((vertical, ratio, min_first, min_second)) = split_info {
+                    let (r1, _, r2) = split_pane_rects(inner, vertical, ratio, min_first, min_second);
+                    if let Some(&c0) = vis_children.first() {
+                        self.layout_node(c0, r1, measurer);
+                    }
+                    if let Some(&c1) = vis_children.get(1) {
+                        self.layout_node(c1, r2, measurer);
+                    }
+                }
+                if let Some(n) = self.tree.get_mut(id) {
+                    n.content_height = bounds.height;
+                }
+            }
             ContainerLayout::Row => {
                 let total_gap = gap * (count.saturating_sub(1) as f32);
                 let mut fixed_w = 0.0f32;
@@ -2806,6 +3494,9 @@ impl TessRuntime {
             WidgetKind::Stepper { label, .. } => if label.is_some() { 54.0 } else { 34.0 },
             WidgetKind::TextArea { .. } => 104.0,
             WidgetKind::Select { .. } => 36.0,
+            WidgetKind::Breadcrumb { .. } => 30.0,
+            WidgetKind::Tabs { .. } => 36.0,
+            WidgetKind::TreeView { .. } | WidgetKind::Table { .. } | WidgetKind::CodeView { .. } => 180.0,
             WidgetKind::Callout { description, .. } => {
                 let desc_w = (avail_w - 64.0).max(80.0);
                 let desc_h = description
@@ -2986,7 +3677,8 @@ impl TessRuntime {
                 | WidgetKind::Popover { open, .. }
                 | WidgetKind::ContextMenu { open, .. }
                 | WidgetKind::Drawer { open, .. }
-                | WidgetKind::Dialog { open, .. } => {
+                | WidgetKind::Dialog { open, .. }
+                | WidgetKind::CommandPalette { open, .. } => {
                     let target = if *open { 1.0 } else { 0.0 };
                     if let ControlAnim::Overlay { progress, init } = &mut n.control_anim {
                         if !*init {
@@ -3098,6 +3790,7 @@ impl TessRuntime {
                 | WidgetKind::ContextMenu { open: false, .. }
                 | WidgetKind::Drawer { open: false, .. }
                 | WidgetKind::Dialog { open: false, .. }
+                | WidgetKind::CommandPalette { open: false, .. }
         ) {
             return HitOutcome::Miss;
         }
@@ -3156,6 +3849,7 @@ impl TessRuntime {
                 | WidgetKind::ContextMenu { open: false, .. }
                 | WidgetKind::Drawer { open: false, .. }
                 | WidgetKind::Dialog { open: false, .. }
+                | WidgetKind::CommandPalette { open: false, .. }
         ) {
             return HitOutcome::Miss;
         }
@@ -3518,6 +4212,34 @@ impl TessRuntime {
                 }
                 return;
             }
+            WidgetKind::CommandPalette {
+                open,
+                placeholder,
+                items,
+                query,
+                highlighted,
+            } => {
+                let prog = match &node.control_anim {
+                    ControlAnim::Overlay { progress, .. } => progress.value,
+                    _ => if *open { 1.0 } else { 0.0 },
+                };
+                if prog > 0.02 {
+                    let filtered = filter_commands(items, query);
+                    draw_command_palette(
+                        painter,
+                        self.last_viewport,
+                        placeholder,
+                        items,
+                        &filtered,
+                        query,
+                        *highlighted,
+                        prog,
+                        self.clock,
+                        &self.active_theme,
+                    );
+                }
+                return;
+            }
             WidgetKind::ContextMenu {
                 open,
                 items,
@@ -3609,6 +4331,7 @@ impl TessRuntime {
                 | WidgetKind::ContextMenu { .. }
                 | WidgetKind::Drawer { .. }
                 | WidgetKind::Dialog { .. }
+                | WidgetKind::CommandPalette { .. }
         ) {
             return;
         }
@@ -3710,6 +4433,9 @@ impl TessRuntime {
                 | WidgetKind::Callout { .. }
                 | WidgetKind::Spinner { .. }
                 | WidgetKind::Skeleton
+                | WidgetKind::Table { .. }
+                | WidgetKind::Tabs { .. }
+                | WidgetKind::CodeView { .. }
         );
         if !skip_bg && (bg.a > 0.002 || (node.style.border_width > 0.0 && border_col.a > 0.002)) {
             let mut q = painter.quad(rect);
@@ -4837,6 +5563,105 @@ impl TessRuntime {
                     p.text_muted.mul_alpha(node_alpha),
                 );
             }
+            WidgetKind::SplitPane {
+                vertical,
+                ratio,
+                min_first,
+                min_second,
+            } => {
+                let (_, handle, _) =
+                    split_pane_rects(rect, *vertical, *ratio, *min_first, *min_second);
+                let active = self.dragging_splitter == Some(id) || handle.inflate(3.0).contains(self.cursor);
+                draw_split_handle(painter, handle, *vertical, active, &self.active_theme);
+            }
+            WidgetKind::TreeView {
+                selected,
+                items,
+                scroll_y,
+            } => {
+                draw_tree_view(
+                    painter,
+                    rect,
+                    selected,
+                    items,
+                    *scroll_y,
+                    self.cursor,
+                    &self.active_theme,
+                    node_alpha,
+                );
+            }
+            WidgetKind::Breadcrumb { items } => {
+                draw_breadcrumb(
+                    painter,
+                    rect,
+                    items,
+                    self.cursor,
+                    &self.active_theme,
+                    node_alpha,
+                );
+            }
+            WidgetKind::Table {
+                columns,
+                rows,
+                sort_by,
+                sort_asc,
+                multi_select,
+                scroll_y,
+            } => {
+                draw_table(
+                    painter,
+                    rect,
+                    columns,
+                    rows,
+                    sort_by.as_deref(),
+                    *sort_asc,
+                    *multi_select,
+                    *scroll_y,
+                    self.cursor,
+                    &self.active_theme,
+                    node_alpha,
+                );
+            }
+            WidgetKind::Tabs {
+                active_id,
+                items,
+                addable,
+            } => {
+                draw_tabs(
+                    painter,
+                    rect,
+                    active_id,
+                    items,
+                    *addable,
+                    self.cursor,
+                    &self.active_theme,
+                    node_alpha,
+                );
+            }
+            WidgetKind::CodeView {
+                value,
+                language,
+                active_line,
+                cursor,
+                editable,
+                scroll_y,
+            } => {
+                draw_code_view(
+                    painter,
+                    rect,
+                    value,
+                    language,
+                    *active_line,
+                    *cursor,
+                    *editable,
+                    self.focused == Some(id),
+                    *scroll_y,
+                    node.style.font_size,
+                    self.clock,
+                    &self.active_theme,
+                    node_alpha,
+                );
+            }
             WidgetKind::Viewport { name } => {
                 painter.push_clip(rect);
                 viewport_painter(name, rect, painter);
@@ -4938,6 +5763,7 @@ enum ContainerLayout {
     Col,
     Stack,
     Grid,
+    SplitPane,
 }
 
 fn layout_mode_of(w: &WidgetKind) -> ContainerLayout {
@@ -4945,13 +5771,16 @@ fn layout_mode_of(w: &WidgetKind) -> ContainerLayout {
         WidgetKind::Row | WidgetKind::Segmented => ContainerLayout::Row,
         WidgetKind::Stack => ContainerLayout::Stack,
         WidgetKind::Grid => ContainerLayout::Grid,
+        WidgetKind::SplitPane { .. } => ContainerLayout::SplitPane,
         _ => ContainerLayout::Col,
     }
 }
 
 fn node_blocks_pointer(n: &UiNode) -> bool {
     match &n.widget {
-        WidgetKind::Drawer { open, .. } | WidgetKind::Dialog { open, .. } => return *open,
+        WidgetKind::Drawer { open, .. }
+        | WidgetKind::Dialog { open, .. }
+        | WidgetKind::CommandPalette { open, .. } => return *open,
         WidgetKind::Popover { .. } | WidgetKind::ContextMenu { .. } => return false,
         _ => {}
     }

@@ -16,8 +16,9 @@ use tessera_render::FontKind;
 
 use crate::anim_state::ControlAnim;
 use crate::tree::{
-    AlignKind, AnchorKind, BindingTarget, LayoutStyle, MenuItem, NodeId, PropBinding, ScopeId,
-    SelectOption, ShaderSpec, StyleOverrides, UiNode, UiTree, VisualStyle, WidgetKind,
+    AlignKind, AnchorKind, BindingTarget, CommandItem, CrumbItem, LayoutStyle, MenuItem, NodeId,
+    PropBinding, ScopeId, SelectOption, ShaderSpec, StyleOverrides, TabItem, TableColumn, TableRow,
+    TreeItem, UiNode, UiTree, VisualStyle, WidgetKind,
 };
 use crate::value::{parse_hex_color, Bindings, UiValue};
 use crate::widget::WidgetRegistry;
@@ -490,6 +491,24 @@ fn populate_items(
                 if name == "on_close" || name == "on_remove" {
                     if let Some(n) = tree.get_mut(owner) {
                         n.on_close = Some(value.clone());
+                    }
+                    continue;
+                }
+                if name == "on_toggle" {
+                    if let Some(n) = tree.get_mut(owner) {
+                        n.on_toggle = Some(value.clone());
+                    }
+                    continue;
+                }
+                if name == "on_sort" {
+                    if let Some(n) = tree.get_mut(owner) {
+                        n.on_sort = Some(value.clone());
+                    }
+                    continue;
+                }
+                if name == "on_add" {
+                    if let Some(n) = tree.get_mut(owner) {
+                        n.on_add = Some(value.clone());
                     }
                     continue;
                 }
@@ -1182,6 +1201,8 @@ fn is_layout_property(name: &str) -> bool {
             | "panel_size"
             | "placement"
             | "anchor_pos"
+            | "ratio"
+            | "direction"
     )
 }
 
@@ -1596,6 +1617,84 @@ fn initial_widget(
                 panel_h: None,
             }
         }
+        "split_pane" => {
+            layout.grow = 1.0;
+            WidgetKind::SplitPane {
+                vertical: false,
+                ratio: 0.28,
+                min_first: 150.0,
+                min_second: 200.0,
+            }
+        }
+        "tree_view" => {
+            layout.grow = 1.0;
+            style.fg = th_color(bindings, "theme.text", Color::hex(0x1F2438));
+            WidgetKind::TreeView {
+                selected: String::new(),
+                items: Vec::new(),
+                scroll_y: 0.0,
+            }
+        }
+        "breadcrumb" => {
+            layout.h = Some(30.0);
+            style.fg = th_color(bindings, "theme.text", Color::hex(0x1F2438));
+            WidgetKind::Breadcrumb { items: Vec::new() }
+        }
+        "table" => {
+            layout.grow = 1.0;
+            style.fg = th_color(bindings, "theme.text", Color::hex(0x1F2438));
+            WidgetKind::Table {
+                columns: Vec::new(),
+                rows: Vec::new(),
+                sort_by: None,
+                sort_asc: true,
+                multi_select: false,
+                scroll_y: 0.0,
+            }
+        }
+        "tabs" => {
+            layout.h = Some(36.0);
+            style.fg = th_color(bindings, "theme.text", Color::hex(0x1F2438));
+            WidgetKind::Tabs {
+                active_id: String::new(),
+                items: Vec::new(),
+                addable: false,
+            }
+        }
+        "command_palette" => {
+            layout.anchor = AnchorKind::Fill;
+            layout.blocks_pointer = true;
+            WidgetKind::CommandPalette {
+                open: false,
+                placeholder: "Komut veya dosya ara...".to_string(),
+                items: Vec::new(),
+                query: String::new(),
+                highlighted: 0,
+            }
+        }
+        "code_view" => {
+            layout.grow = 1.0;
+            style.font_size = 12.2;
+            style.font_kind = FontKind::Mono;
+            style.fg = th_color(bindings, "theme.text", Color::hex(0x1F2438));
+            WidgetKind::CodeView {
+                value: String::new(),
+                language: "rust".to_string(),
+                active_line: 0,
+                cursor: 0,
+                editable: true,
+                scroll_y: 0.0,
+            }
+        }
+        "status_bar" => {
+            layout.h = Some(28.0);
+            layout.pad_x = 14.0;
+            layout.gap = 12.0;
+            layout.align = AlignKind::Center;
+            style.bg = th_color(bindings, "theme.panel", Color::hex(0xFFFFFF));
+            style.fg = th_color(bindings, "theme.text_soft", Color::hex(0x525A78));
+            WidgetKind::Row
+        }
         _ => WidgetKind::Surface,
     }
 }
@@ -1875,6 +1974,16 @@ fn apply_primary_arg(widget: &mut WidgetKind, v: &UiValue) {
             }
         }
         WidgetKind::Select { value, .. } => *value = v.to_display_string(),
+        WidgetKind::TreeView { selected, .. } => *selected = v.to_display_string(),
+        WidgetKind::Tabs { active_id, .. } => *active_id = v.to_display_string(),
+        WidgetKind::CodeView { value, cursor, .. } => {
+            let next = v.to_display_string();
+            if *value != next {
+                let len = next.chars().count();
+                *value = next;
+                *cursor = (*cursor).min(len);
+            }
+        }
         WidgetKind::Drawer { title, .. } | WidgetKind::Dialog { title, .. } => {
             let s = v.to_display_string();
             *title = if s.is_empty() { None } else { Some(s) };
@@ -2084,41 +2193,289 @@ fn apply_property(n: &mut UiNode, name: &str, v: &UiValue) {
             }
         }
         "items" => {
-            if let (WidgetKind::ContextMenu { items, .. }, UiValue::List(list)) = (&mut n.widget, v) {
-                *items = list
+            if let UiValue::List(list) = v {
+                match &mut n.widget {
+                    WidgetKind::ContextMenu { items, .. } => {
+                        *items = list
+                            .iter()
+                            .map(|m| {
+                                let separator = m.get("separator").is_some_and(UiValue::as_bool);
+                                let label = m
+                                    .get("label")
+                                    .or_else(|| m.get("title"))
+                                    .map(UiValue::to_display_string)
+                                    .unwrap_or_default();
+                                let value = m
+                                    .get("value")
+                                    .map(UiValue::to_display_string)
+                                    .unwrap_or_else(|| label.clone());
+                                let icon = m
+                                    .get("icon")
+                                    .map(UiValue::to_display_string)
+                                    .filter(|s| !s.is_empty());
+                                let shortcut = m
+                                    .get("shortcut")
+                                    .map(UiValue::to_display_string)
+                                    .filter(|s| !s.is_empty());
+                                let danger = m.get("danger").is_some_and(UiValue::as_bool);
+                                let disabled = m.get("disabled").is_some_and(UiValue::as_bool);
+                                MenuItem {
+                                    label,
+                                    value,
+                                    icon,
+                                    shortcut,
+                                    danger,
+                                    separator,
+                                    disabled,
+                                }
+                            })
+                            .collect();
+                    }
+                    WidgetKind::TreeView { items, .. } => {
+                        *items = list
+                            .iter()
+                            .map(|m| {
+                                let label = m
+                                    .get("label")
+                                    .or_else(|| m.get("name"))
+                                    .map(UiValue::to_display_string)
+                                    .unwrap_or_default();
+                                let id = m
+                                    .get("id")
+                                    .or_else(|| m.get("path"))
+                                    .map(UiValue::to_display_string)
+                                    .unwrap_or_else(|| label.clone());
+                                let depth = m
+                                    .get("depth")
+                                    .and_then(UiValue::as_f64)
+                                    .unwrap_or(0.0)
+                                    .max(0.0) as usize;
+                                let is_dir = m.get("is_dir").is_some_and(UiValue::as_bool);
+                                let expanded = m.get("expanded").is_some_and(UiValue::as_bool);
+                                let icon = m
+                                    .get("icon")
+                                    .map(UiValue::to_display_string)
+                                    .filter(|s| !s.is_empty());
+                                let badge = m
+                                    .get("badge")
+                                    .map(UiValue::to_display_string)
+                                    .filter(|s| !s.is_empty());
+                                TreeItem {
+                                    id,
+                                    label,
+                                    depth,
+                                    is_dir,
+                                    expanded,
+                                    icon,
+                                    badge,
+                                }
+                            })
+                            .collect();
+                    }
+                    WidgetKind::Breadcrumb { items } => {
+                        *items = list
+                            .iter()
+                            .map(|m| {
+                                let label = m
+                                    .get("label")
+                                    .map(UiValue::to_display_string)
+                                    .unwrap_or_default();
+                                let value = m
+                                    .get("value")
+                                    .map(UiValue::to_display_string)
+                                    .unwrap_or_else(|| label.clone());
+                                let icon = m
+                                    .get("icon")
+                                    .map(UiValue::to_display_string)
+                                    .filter(|s| !s.is_empty());
+                                CrumbItem { label, value, icon }
+                            })
+                            .collect();
+                    }
+                    WidgetKind::Tabs { items, .. } => {
+                        *items = list
+                            .iter()
+                            .map(|m| {
+                                let label = m
+                                    .get("label")
+                                    .or_else(|| m.get("title"))
+                                    .map(UiValue::to_display_string)
+                                    .unwrap_or_default();
+                                let id = m
+                                    .get("id")
+                                    .map(UiValue::to_display_string)
+                                    .unwrap_or_else(|| label.clone());
+                                let icon = m
+                                    .get("icon")
+                                    .map(UiValue::to_display_string)
+                                    .filter(|s| !s.is_empty());
+                                let dirty = m.get("dirty").is_some_and(UiValue::as_bool);
+                                let closable = m
+                                    .get("closable")
+                                    .map(UiValue::as_bool)
+                                    .unwrap_or(true);
+                                TabItem {
+                                    id,
+                                    label,
+                                    icon,
+                                    dirty,
+                                    closable,
+                                }
+                            })
+                            .collect();
+                    }
+                    WidgetKind::CommandPalette { items, .. } => {
+                        *items = list
+                            .iter()
+                            .map(|m| {
+                                let label = m
+                                    .get("label")
+                                    .or_else(|| m.get("title"))
+                                    .map(UiValue::to_display_string)
+                                    .unwrap_or_default();
+                                let id = m
+                                    .get("id")
+                                    .map(UiValue::to_display_string)
+                                    .unwrap_or_else(|| label.clone());
+                                let category = m
+                                    .get("category")
+                                    .map(UiValue::to_display_string)
+                                    .filter(|s| !s.is_empty());
+                                let icon = m
+                                    .get("icon")
+                                    .map(UiValue::to_display_string)
+                                    .filter(|s| !s.is_empty());
+                                let shortcut = m
+                                    .get("shortcut")
+                                    .map(UiValue::to_display_string)
+                                    .filter(|s| !s.is_empty());
+                                CommandItem {
+                                    id,
+                                    label,
+                                    category,
+                                    icon,
+                                    shortcut,
+                                }
+                            })
+                            .collect();
+                    }
+                    _ => {}
+                }
+            }
+        }
+        "columns" => {
+            if let (WidgetKind::Table { columns, .. }, UiValue::List(list)) = (&mut n.widget, v) {
+                *columns = list
                     .iter()
                     .map(|m| {
-                        let separator = m.get("separator").is_some_and(UiValue::as_bool);
-                        let label = m
-                            .get("label")
-                            .or_else(|| m.get("title"))
+                        let key = m
+                            .get("key")
                             .map(UiValue::to_display_string)
                             .unwrap_or_default();
-                        let value = m
-                            .get("value")
+                        let label = m
+                            .get("label")
                             .map(UiValue::to_display_string)
-                            .unwrap_or_else(|| label.clone());
+                            .unwrap_or_else(|| key.clone());
+                        let width = m.get("width").and_then(UiValue::as_f32);
+                        let align_right = m
+                            .get("align")
+                            .and_then(UiValue::as_str)
+                            .is_some_and(|a| a == "right" || a == "end");
+                        TableColumn {
+                            key,
+                            label,
+                            width,
+                            align_right,
+                        }
+                    })
+                    .collect();
+            }
+        }
+        "rows" => {
+            if let (WidgetKind::Table { rows, .. }, UiValue::List(list)) = (&mut n.widget, v) {
+                *rows = list
+                    .iter()
+                    .enumerate()
+                    .map(|(i, m)| {
+                        let id = m
+                            .get("id")
+                            .map(UiValue::to_display_string)
+                            .unwrap_or_else(|| i.to_string());
+                        let selected = m.get("selected").is_some_and(UiValue::as_bool);
                         let icon = m
                             .get("icon")
                             .map(UiValue::to_display_string)
                             .filter(|s| !s.is_empty());
-                        let shortcut = m
-                            .get("shortcut")
-                            .map(UiValue::to_display_string)
-                            .filter(|s| !s.is_empty());
-                        let danger = m.get("danger").is_some_and(UiValue::as_bool);
-                        let disabled = m.get("disabled").is_some_and(UiValue::as_bool);
-                        MenuItem {
-                            label,
-                            value,
+                        let mut cells = HashMap::new();
+                        for (k, val) in m {
+                            if k != "selected" && k != "icon" {
+                                cells.insert(k.clone(), val.to_display_string());
+                            }
+                        }
+                        TableRow {
+                            id,
+                            cells,
+                            selected,
                             icon,
-                            shortcut,
-                            danger,
-                            separator,
-                            disabled,
                         }
                     })
                     .collect();
+            }
+        }
+        "direction" => {
+            if let WidgetKind::SplitPane { vertical, .. } = &mut n.widget {
+                *vertical = matches!(v.as_str(), Some("vertical") | Some("v"));
+            }
+        }
+        "ratio" => {
+            if let WidgetKind::SplitPane { ratio, .. } = &mut n.widget {
+                *ratio = v.as_f32().unwrap_or(0.28).clamp(0.05, 0.95);
+            }
+        }
+        "min_first" => {
+            if let WidgetKind::SplitPane { min_first, .. } = &mut n.widget {
+                *min_first = v.as_f32().unwrap_or(150.0).max(40.0);
+            }
+        }
+        "min_second" => {
+            if let WidgetKind::SplitPane { min_second, .. } = &mut n.widget {
+                *min_second = v.as_f32().unwrap_or(200.0).max(40.0);
+            }
+        }
+        "sort_by" => {
+            if let WidgetKind::Table { sort_by, .. } = &mut n.widget {
+                let s = v.to_display_string();
+                *sort_by = if s.is_empty() { None } else { Some(s) };
+            }
+        }
+        "sort_asc" => {
+            if let WidgetKind::Table { sort_asc, .. } = &mut n.widget {
+                *sort_asc = v.as_bool();
+            }
+        }
+        "multi_select" => {
+            if let WidgetKind::Table { multi_select, .. } = &mut n.widget {
+                *multi_select = v.as_bool();
+            }
+        }
+        "addable" => {
+            if let WidgetKind::Tabs { addable, .. } = &mut n.widget {
+                *addable = v.as_bool();
+            }
+        }
+        "language" | "lang" => {
+            if let WidgetKind::CodeView { language, .. } = &mut n.widget {
+                *language = v.to_display_string();
+            }
+        }
+        "active_line" => {
+            if let WidgetKind::CodeView { active_line, .. } = &mut n.widget {
+                *active_line = v.as_f64().unwrap_or(0.0).max(0.0) as usize;
+            }
+        }
+        "editable" => {
+            if let WidgetKind::CodeView { editable, .. } = &mut n.widget {
+                *editable = v.as_bool();
             }
         }
         "open" => {
@@ -2129,6 +2486,20 @@ fn apply_property(n: &mut UiNode, name: &str, v: &UiValue) {
                 | WidgetKind::ContextMenu { open, .. }
                 | WidgetKind::Drawer { open, .. }
                 | WidgetKind::Dialog { open, .. } => *open = is_open,
+                WidgetKind::CommandPalette {
+                    open,
+                    query,
+                    highlighted,
+                    ..
+                } => {
+                    if *open != is_open {
+                        *open = is_open;
+                        if is_open {
+                            query.clear();
+                            *highlighted = 0;
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -2224,7 +2595,8 @@ fn apply_property(n: &mut UiNode, name: &str, v: &UiValue) {
             match &mut n.widget {
                 WidgetKind::TextInput { placeholder, .. }
                 | WidgetKind::TextArea { placeholder, .. }
-                | WidgetKind::Select { placeholder, .. } => *placeholder = s,
+                | WidgetKind::Select { placeholder, .. }
+                | WidgetKind::CommandPalette { placeholder, .. } => *placeholder = s,
                 _ => {}
             }
         }

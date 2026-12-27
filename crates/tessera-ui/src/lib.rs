@@ -8,13 +8,15 @@ pub mod runtime;
 pub mod tree;
 pub mod value;
 pub mod widget;
+pub mod widgets_editor;
 pub mod widgets_ext;
 
 pub use icons::draw_named_icon;
 pub use runtime::{HitRegionSnapshot, TessRuntime};
 pub use tree::{
-    AlignKind, AnchorKind, LayoutStyle, MenuItem, NodeId, ScopeId, SelectOption, UiNode, UiTree,
-    VisualStyle, WidgetKind,
+    AlignKind, AnchorKind, CommandItem, CrumbItem, LayoutStyle, MenuItem, NodeId, ScopeId,
+    SelectOption, TabItem, TableColumn, TableRow, TreeItem, UiNode, UiTree, VisualStyle,
+    WidgetKind,
 };
 pub use value::{parse_hex_color, ActionEvent, Bindings, UiValue};
 pub use widget::{CustomWidget, WidgetRegistry};
@@ -588,5 +590,125 @@ mod tests {
             &bindings,
         );
         assert_eq!(a4[0].name, "app.dismiss_callout");
+    }
+
+    #[test]
+    fn stage3_split_pane_tree_table_tabs_and_command_palette() {
+        let src = r#"
+            window("EditorTest") {
+                stack {
+                    split_pane {
+                        id: "sp"
+                        direction: "horizontal"
+                        ratio: 0.3
+                        on_change: app.set_ratio(value)
+                        tree_view(app.sel_node) {
+                            items: app.tree
+                            on_select: app.sel_tree(value)
+                            on_toggle: app.tog_tree(value)
+                        }
+                        col {
+                            tabs(app.tab) {
+                                items: app.tabs
+                                addable: true
+                                on_change: app.sel_tab(value)
+                                on_close: app.close_tab(value)
+                                on_add: app.add_tab()
+                            }
+                            table {
+                                columns: app.cols
+                                rows: app.rows
+                                multi_select: true
+                                on_sort: app.sort(value)
+                                on_select: app.sel_row(value)
+                            }
+                        }
+                    }
+                    command_palette {
+                        open: app.cmd_open
+                        items: app.cmds
+                        on_select: app.run_cmd(value)
+                        on_close: app.close_cmd()
+                    }
+                }
+            }
+        "#;
+        let mut rt = TessRuntime::from_source(src).unwrap();
+        let mut b = Bindings::new();
+        b.set_str("app.sel_node", "src");
+        b.set_str("app.tab", "main");
+        b.set_bool("app.cmd_open", false);
+
+        let mut dir = std::collections::HashMap::new();
+        dir.insert("id".into(), UiValue::String("src".into()));
+        dir.insert("label".into(), UiValue::String("src".into()));
+        dir.insert("depth".into(), UiValue::Number(0.0));
+        dir.insert("is_dir".into(), UiValue::Bool(true));
+        dir.insert("expanded".into(), UiValue::Bool(true));
+        b.set_list("app.tree", vec![dir]);
+
+        let mut tab1 = std::collections::HashMap::new();
+        tab1.insert("id".into(), UiValue::String("main".into()));
+        tab1.insert("label".into(), UiValue::String("main.rs".into()));
+        tab1.insert("closable".into(), UiValue::Bool(true));
+        b.set_list("app.tabs", vec![tab1]);
+
+        let mut col1 = std::collections::HashMap::new();
+        col1.insert("key".into(), UiValue::String("name".into()));
+        col1.insert("label".into(), UiValue::String("Dosya".into()));
+        b.set_list("app.cols", vec![col1]);
+
+        let mut row1 = std::collections::HashMap::new();
+        row1.insert("id".into(), UiValue::String("r1".into()));
+        row1.insert("name".into(), UiValue::String("runtime.rs".into()));
+        b.set_list("app.rows", vec![row1]);
+
+        let mut cmd1 = std::collections::HashMap::new();
+        cmd1.insert("id".into(), UiValue::String("fmt".into()));
+        cmd1.insert("label".into(), UiValue::String("Format Document".into()));
+        b.set_list("app.cmds", vec![cmd1]);
+
+        rt.update(0.016, Size::new(1000.0, 600.0), &b);
+
+        // 1. Click tree folder chevron -> on_toggle("src")
+        let (_, acts) = rt.on_pointer(
+            PointerEvent::Pressed {
+                button: MouseButton::Left,
+                position: Point::new(16.0, 18.0),
+            },
+            &b,
+        );
+        assert_eq!(acts[0].name, "app.tog_tree");
+        assert_eq!(acts[0].arg_str(0), Some("src"));
+
+        // 2. Drag splitter handle (~x=298) to x=400 -> ratio updates near 0.4
+        rt.on_pointer(
+            PointerEvent::Pressed {
+                button: MouseButton::Left,
+                position: Point::new(300.0, 200.0),
+            },
+            &b,
+        );
+        let (_, acts) = rt.on_pointer(PointerEvent::Moved(Point::new(400.0, 200.0)), &b);
+        assert_eq!(acts[0].name, "app.set_ratio");
+        assert!(acts[0].arg_f32(0).unwrap() > 0.35);
+        rt.on_pointer(
+            PointerEvent::Released {
+                button: MouseButton::Left,
+                position: Point::new(400.0, 200.0),
+            },
+            &b,
+        );
+
+        // 3. Open command palette, type "form", press Enter -> app.run_cmd("fmt") + app.close_cmd()
+        b.set_bool("app.cmd_open", true);
+        rt.update(0.016, Size::new(1000.0, 600.0), &b);
+        rt.on_key(Key::Character("f".into()), KeyState::Pressed, &b);
+        rt.on_key(Key::Character("o".into()), KeyState::Pressed, &b);
+        let (consumed, acts) = rt.on_key(Key::Enter, KeyState::Pressed, &b);
+        assert!(consumed);
+        assert_eq!(acts[0].name, "app.run_cmd");
+        assert_eq!(acts[0].arg_str(0), Some("fmt"));
+        assert_eq!(acts[1].name, "app.close_cmd");
     }
 }

@@ -28,15 +28,15 @@ window("Tessera Showcase") {
             h: 36, radius: 10, padding: (3, 3), gap: 3, align: center
             motion: app.tab_motion
             button("Bileşenler") {
-                w: 94, h: 30, padding: (0, 0), radius: 7, size: 12.5
+                w: 88, h: 30, padding: (0, 0), radius: 7, size: 12.2
                 color: theme.text_muted
                 active: app.page == 0
                 active_style { color: theme.text }
                 hover { color: theme.text }
                 on_click: app.set_page(0)
             }
-            button("Animasyon Lab") {
-                w: 118, h: 30, padding: (0, 0), radius: 7, size: 12.5
+            button("Animasyon") {
+                w: 92, h: 30, padding: (0, 0), radius: 7, size: 12.2
                 color: theme.text_muted
                 active: app.page == 1
                 active_style { color: theme.text }
@@ -44,20 +44,28 @@ window("Tessera Showcase") {
                 on_click: app.set_page(1)
             }
             button("Form & Girdi") {
-                w: 106, h: 30, padding: (0, 0), radius: 7, size: 12.5
+                w: 98, h: 30, padding: (0, 0), radius: 7, size: 12.2
                 color: theme.text_muted
                 active: app.page == 2
                 active_style { color: theme.text }
                 hover { color: theme.text }
                 on_click: app.set_page(2)
             }
-            button("Pencere & Katman") {
-                w: 134, h: 30, padding: (0, 0), radius: 7, size: 12.5
+            button("Katmanlar") {
+                w: 88, h: 30, padding: (0, 0), radius: 7, size: 12.2
                 color: theme.text_muted
                 active: app.page == 3
                 active_style { color: theme.text }
                 hover { color: theme.text }
                 on_click: app.set_page(3)
+            }
+            button("Editör & Gezgin") {
+                w: 118, h: 30, padding: (0, 0), radius: 7, size: 12.2
+                color: theme.text_muted
+                active: app.page == 4
+                active_style { color: theme.text }
+                hover { color: theme.text }
+                on_click: app.set_page(4)
             }
         }
 
@@ -679,11 +687,144 @@ window("Tessera Showcase") {
                         }
                     }
                 }
+                // =================================================
+                // SAYFA 4: DOSYA GEZGİNİ & KOD EDİTÖRÜ ARAÇLARI
+                // =================================================
+                if(app.page == 4) {
+                    col {
+                        h: 642
+                        bg: theme.panel
+                        border: (1, theme.border)
+                        radius: 14
+                        clip: true
+
+                        // Üst editör araç çubuğu: Breadcrumb + Ctrl+K Komut Paleti tetikleyici
+                        row {
+                            h: 42
+                            bg: theme.surface
+                            padding: (12, 0)
+                            gap: 10
+                            align: center
+
+                            breadcrumb {
+                                grow: 1
+                                items: app.crumbs
+                                on_select: app.toast("info", value)
+                            }
+                            button("Komut Paleti") {
+                                w: 126, h: 28, radius: 7, size: 11.5, icon: "command"
+                                on_click: app.open_cmd()
+                            }
+                            kbd("Ctrl+K")
+                        }
+
+                        divider()
+
+                        // Sürüklenerek boyutlandırılan SplitPane (Sol: TreeView, Sağ: Tabs + CodeView + Table)
+                        split_pane {
+                            grow: 1
+                            direction: "horizontal"
+                            ratio: app.split_sidebar
+                            min_first: 200
+                            min_second: 420
+                            on_change: app.set_split_sidebar(value)
+
+                            // Sol kenar çubuğu: Dosya Ağacı (TreeView)
+                            col {
+                                bg: theme.surface
+                                padding: (8, 10)
+                                gap: 6
+                                row {
+                                    h: 22, padding: (6, 0), align: center
+                                    text("PROJE GEZGİNİ") { size: 10.5, weight: bold, color: theme.text_muted }
+                                    spacer()
+                                    badge("workspace") { h: 18, size: 9.5, bg: theme.primary_dim, color: theme.primary }
+                                }
+                                tree_view(app.selected_file) {
+                                    grow: 1
+                                    items: app.tree_items
+                                    on_select: app.select_file(value)
+                                    on_toggle: app.toggle_tree(value)
+                                }
+                            }
+
+                            // Sağ çalışma alanı: Dikey SplitPane (Üst: Tabs + CodeView, Alt: Sortable Multi-Select Table)
+                            split_pane {
+                                direction: "vertical"
+                                ratio: app.split_editor_v
+                                min_first: 220
+                                min_second: 160
+                                on_change: app.set_split_editor_v(value)
+
+                                col {
+                                    bg: theme.card
+                                    tabs(app.active_tab) {
+                                        items: app.open_tabs
+                                        addable: true
+                                        on_change: app.select_file(value)
+                                        on_close: app.close_tab(value)
+                                        on_add: app.add_tab()
+                                    }
+                                    col {
+                                        grow: 1, padding: (10, 10)
+                                        code_view(app.code_content) {
+                                            grow: 1
+                                            language: app.code_lang
+                                            active_line: app.code_line
+                                            editable: true
+                                            on_change: app.set_code(value)
+                                        }
+                                    }
+                                }
+
+                                col {
+                                    bg: theme.panel
+                                    padding: (10, 10)
+                                    gap: 8
+                                    row {
+                                        h: 22, align: center
+                                        text("Modül & Dosya Tablosu (Sıralanabilir + Çoklu Seçim)") { size: 12, weight: bold, color: theme.text_soft }
+                                        spacer()
+                                        badge("Sütun başlığına tıkla") { h: 20, size: 10, bg: theme.surface, color: theme.text_muted }
+                                    }
+                                    table {
+                                        grow: 1
+                                        columns: app.table_cols
+                                        rows: app.table_rows
+                                        sort_by: app.sort_col
+                                        sort_asc: app.sort_asc
+                                        multi_select: true
+                                        on_sort: app.sort_table(value)
+                                        on_select: app.select_table_row(value)
+                                    }
+                                }
+                            }
+                        }
+
+                        divider()
+
+                        // Editör alt durum çubuğu (Status Bar)
+                        status_bar {
+                            icon("check_circle") { w: 15, h: 15, color: theme.ok }
+                            text("0 Hata, 0 Uyarı") { size: 11.2, color: theme.text_soft }
+                            text("·") { size: 11, color: theme.text_muted }
+                            text("main*") { size: 11.2, font: mono, color: theme.primary }
+                            spacer()
+                            text(app.editor_pos) { size: 11, font: mono, color: theme.text_muted }
+                        }
+                    }
+                }
             }
         }
 
-        // =====================================================
-        // DECLARATIVE DIALOG, DRAWER, POPOVER & CONTEXT MENU
+        // Ctrl+K Hızlı Komut Paleti
+        command_palette {
+            open: app.cmd_open
+            placeholder: "Komut, tema veya dosya ara..."
+            items: app.cmd_items
+            on_select: app.run_cmd(value)
+            on_close: app.close_cmd()
+        }
         // =====================================================
         dialog("Değişiklikleri kaydet?") {
             open: app.modal_open

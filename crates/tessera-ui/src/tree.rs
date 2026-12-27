@@ -227,6 +227,64 @@ pub struct MenuItem {
     pub disabled: bool,
 }
 
+/// Entry for `tree_view` hierarchical lists.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TreeItem {
+    pub id: String,
+    pub label: String,
+    pub depth: usize,
+    pub is_dir: bool,
+    pub expanded: bool,
+    pub icon: Option<String>,
+    pub badge: Option<String>,
+}
+
+/// Segment for `breadcrumb` navigation bars.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CrumbItem {
+    pub label: String,
+    pub value: String,
+    pub icon: Option<String>,
+}
+
+/// Column specification for `table` data grids.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TableColumn {
+    pub key: String,
+    pub label: String,
+    pub width: Option<f32>,
+    pub align_right: bool,
+}
+
+/// Row entry for `table` data grids.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TableRow {
+    pub id: String,
+    pub cells: HashMap<String, String>,
+    pub selected: bool,
+    pub icon: Option<String>,
+}
+
+/// Tab entry for closable `tabs` strips.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TabItem {
+    pub id: String,
+    pub label: String,
+    pub icon: Option<String>,
+    pub dirty: bool,
+    pub closable: bool,
+}
+
+/// Command entry for `command_palette` (Ctrl+K quick command launcher).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CommandItem {
+    pub id: String,
+    pub label: String,
+    pub category: Option<String>,
+    pub icon: Option<String>,
+    pub shortcut: Option<String>,
+}
+
 /// Typed stateful widget payload stored directly in the `UiTree` arena,
 /// plus an open `Custom` variant backed by `Box<dyn CustomWidget>`.
 #[derive(Debug)]
@@ -391,6 +449,55 @@ pub enum WidgetKind {
         panel_w: f32,
         panel_h: Option<f32>,
     },
+    /// Drag-resizable 2-child split container (`split_pane { direction: "horizontal", ratio: 0.28 }`).
+    SplitPane {
+        vertical: bool,
+        ratio: f32,
+        min_first: f32,
+        min_second: f32,
+    },
+    /// Expandable/collapsible file or hierarchy tree (`tree_view(app.sel) { items: app.nodes }`).
+    TreeView {
+        selected: String,
+        items: Vec<TreeItem>,
+        scroll_y: f32,
+    },
+    /// Clickable path bar (`breadcrumb { items: app.crumbs }`).
+    Breadcrumb {
+        items: Vec<CrumbItem>,
+    },
+    /// Sortable, scrollable, multi-selectable data table (`table { columns: ..., rows: ... }`).
+    Table {
+        columns: Vec<TableColumn>,
+        rows: Vec<TableRow>,
+        sort_by: Option<String>,
+        sort_asc: bool,
+        multi_select: bool,
+        scroll_y: f32,
+    },
+    /// Closable IDE/browser tab strip (`tabs(app.active) { items: app.tabs }`).
+    Tabs {
+        active_id: String,
+        items: Vec<TabItem>,
+        addable: bool,
+    },
+    /// Ctrl+K fuzzy-searchable modal command launcher (`command_palette { open: app.cmd_open }`).
+    CommandPalette {
+        open: bool,
+        placeholder: String,
+        items: Vec<CommandItem>,
+        query: String,
+        highlighted: usize,
+    },
+    /// Line-numbered monospace code viewer/editor with pastel syntax highlighting.
+    CodeView {
+        value: String,
+        language: String,
+        active_line: usize,
+        cursor: usize,
+        editable: bool,
+        scroll_y: f32,
+    },
     /// Open extension point for user-registered Rust widgets (`WidgetRegistry`).
     Custom {
         name: String,
@@ -433,6 +540,9 @@ pub struct UiNode {
     pub on_click: Option<Expr>,
     pub on_change: Option<Expr>,
     pub on_close: Option<Expr>,
+    pub on_toggle: Option<Expr>,
+    pub on_sort: Option<Expr>,
+    pub on_add: Option<Expr>,
     pub on_context_menu: Option<Expr>,
     pub bindings: Vec<PropBinding>,
     /// Tracks properties explicitly set by the `.tess` author so theme switches NEVER clobber them.
@@ -466,7 +576,13 @@ impl UiNode {
             | WidgetKind::Stepper { .. }
             | WidgetKind::Select { .. }
             | WidgetKind::Chip { .. }
-            | WidgetKind::Swatch { .. } => true,
+            | WidgetKind::Swatch { .. }
+            | WidgetKind::SplitPane { .. }
+            | WidgetKind::TreeView { .. }
+            | WidgetKind::Breadcrumb { .. }
+            | WidgetKind::Table { .. }
+            | WidgetKind::Tabs { .. }
+            | WidgetKind::CodeView { .. } => true,
             WidgetKind::Callout { dismissible, .. } => *dismissible || self.on_click.is_some(),
             WidgetKind::Custom { widget, .. } => widget.is_interactive(),
             _ => {
@@ -493,7 +609,10 @@ impl UiNode {
             | WidgetKind::Slider { .. }
             | WidgetKind::Stepper { .. }
             | WidgetKind::Select { .. }
-            | WidgetKind::Chip { .. } => true,
+            | WidgetKind::Chip { .. }
+            | WidgetKind::TreeView { .. }
+            | WidgetKind::Table { .. }
+            | WidgetKind::CodeView { .. } => true,
             WidgetKind::Custom { widget, .. } => widget.is_focusable(),
             _ => self.on_click.is_some(),
         }
@@ -716,7 +835,8 @@ impl UiTree {
             | WidgetKind::Popover { .. }
             | WidgetKind::ContextMenu { .. }
             | WidgetKind::Drawer { .. }
-            | WidgetKind::Dialog { .. } => ControlAnim::overlay(),
+            | WidgetKind::Dialog { .. }
+            | WidgetKind::CommandPalette { .. } => ControlAnim::overlay(),
             _ if layout.scrollable => ControlAnim::scroll(),
             _ if layout.smooth_h => ControlAnim::smooth_height(),
             _ => ControlAnim::None,
@@ -749,6 +869,9 @@ impl UiTree {
             on_click: None,
             on_change: None,
             on_close: None,
+            on_toggle: None,
+            on_sort: None,
+            on_add: None,
             on_context_menu: None,
             bindings: Vec::new(),
             explicit_props: HashSet::new(),
