@@ -27,15 +27,19 @@ fn fs_main(in: ShaderInput) -> @location(0) vec4<f32> {
 
     let c1 = u.params1.rgb;
     let c2 = u.params2.rgb;
+    let is_light = u.params0.x;
 
-    // Deep tinted base + flowing silk ribbons
+    // Flowing watercolor silk ribbons (luminous pastel on light themes, velvety dusk on dark)
     let ribbon1 = sin(uv.x * 4.2 + t * 0.9 + sin(uv.y * 3.1 - t * 0.6)) * 0.5 + 0.5;
     let ribbon2 = cos(uv.y * 3.6 - t * 0.75 + sin(uv.x * 2.8 + t * 0.45)) * 0.5 + 0.5;
-    let crest = pow(sin((uv.x * 2.4 - uv.y * 1.8) * 2.5 + t) * 0.5 + 0.5, 3.0);
+    let crest = pow(sin((uv.x * 2.4 - uv.y * 1.8) * 2.5 + t) * 0.5 + 0.5, 2.4);
 
-    var col = mix(c1 * 0.22, c2 * 0.36, ribbon1 * 0.6 + ribbon2 * 0.4);
-    col += mix(c1, c2, ribbon2) * crest * 0.32;
-    col += mix(c1, c2, 0.5) * spot;
+    let dark_col = mix(c1 * 0.24, c2 * 0.36, ribbon1 * 0.6 + ribbon2 * 0.4)
+        + mix(c1, c2, ribbon2) * crest * 0.32
+        + mix(c1, c2, 0.5) * spot;
+    let light_base = mix(vec3<f32>(0.97, 0.96, 0.99), mix(c1, c2, ribbon1), 0.30 + ribbon2 * 0.26);
+    let light_col = mix(light_base, mix(c1, c2, 1.0 - uv.x), crest * 0.26 + spot * 0.55);
+    var col = mix(dark_col, light_col, clamp(is_light, 0.0, 1.0));
 
     // Delicate geometric micro-grid shimmer
     let grid_px = abs(fract((in.local_px / max(u.scale, 1.0)) / 24.0) - 0.5);
@@ -199,6 +203,7 @@ impl ShowcaseApp {
         let b = &mut self.bindings;
         b.set_num("app.page", self.page as f64);
         b.set_num("app.theme_id", self.theme_id as f64);
+        b.set_num("app.shader_light", if self.theme_id == 4 { 0.0 } else { 1.0 });
         b.set_str("app.tab_motion", if self.tab_underline { "underline" } else { "pill" });
         b.set_str(
             "app.tab_motion_btn",
@@ -261,11 +266,11 @@ impl ShowcaseApp {
         );
 
         let theme_name = match self.theme_id {
-            0 => "Pastel Lavender",
-            1 => "Rosé Dawn",
-            2 => "Pastel Mint",
-            3 => "Amber Seed",
-            _ => "Pastel Light",
+            0 => "Pastel Atelier",
+            1 => "Blossom Cream",
+            2 => "Matcha Mist",
+            3 => "Sky Seed",
+            _ => "Velvet Dusk",
         };
         b.set_str("app.theme_label", theme_name);
         b.set_str("app.fps_label", format!("{:.0} FPS · GPU", self.fps_smooth));
@@ -311,29 +316,7 @@ impl ShowcaseApp {
             }
             "app.set_theme" => {
                 if let Some(id) = act.arg_usize(0) {
-                    self.theme_id = id.min(4);
-                    match self.theme_id {
-                        0 => {
-                            self.bindings.apply_pastel_lavender();
-                            window.set_dark_mode(true);
-                        }
-                        1 => {
-                            self.bindings.apply_pastel_rose();
-                            window.set_dark_mode(true);
-                        }
-                        2 => {
-                            self.bindings.apply_pastel_mint();
-                            window.set_dark_mode(true);
-                        }
-                        3 => {
-                            self.bindings.apply_seed_pastel(Color::hex(0xFAB387), true);
-                            window.set_dark_mode(true);
-                        }
-                        _ => {
-                            self.bindings.apply_pastel_light();
-                            window.set_dark_mode(false);
-                        }
-                    }
+                    self.apply_theme_by_id(id, Some(window));
                 }
             }
             "app.set_slider_a" => {
@@ -476,6 +459,164 @@ impl ShowcaseApp {
             _ => {}
         }
     }
+    fn apply_theme_by_id(&mut self, id: usize, window: Option<&WindowController>) {
+        self.theme_id = id.min(4);
+        let is_dark = match self.theme_id {
+            0 => {
+                self.bindings.apply_pastel_atelier();
+                false
+            }
+            1 => {
+                self.bindings.apply_pastel_blossom();
+                false
+            }
+            2 => {
+                self.bindings.apply_pastel_matcha();
+                false
+            }
+            3 => {
+                self.bindings.apply_seed_pastel(Color::hex(0x6FA8FF), false);
+                false
+            }
+            _ => {
+                self.bindings.apply_pastel_lavender();
+                true
+            }
+        };
+        if let Some(w) = window {
+            w.set_dark_mode(is_dark);
+        }
+    }
+
+    fn render_ui(&self, painter: &mut Painter<'_>) {
+        let primary = self.bindings.get("theme.primary").and_then(UiValue::as_color).unwrap_or(Color::hex(0x6D7AF2));
+        let accent = self.bindings.get("theme.accent").and_then(UiValue::as_color).unwrap_or(Color::hex(0xDF6EA9));
+        let mint = self.bindings.get("theme.accent_mint").and_then(UiValue::as_color).unwrap_or(Color::hex(0x2FA378));
+        let peach = self.bindings.get("theme.accent_peach").and_then(UiValue::as_color).unwrap_or(Color::hex(0xE88246));
+        let sky = self.bindings.get("theme.accent_sky").and_then(UiValue::as_color).unwrap_or(Color::hex(0x2C9AD4));
+        let text_soft = self.bindings.get("theme.text_soft").and_then(UiValue::as_color).unwrap_or(Color::hex(0x525A78));
+        let border = self.bindings.get("theme.border").and_then(UiValue::as_color).unwrap_or(Color::hexa(0x2E34541C));
+
+        let labels = [
+            ("Snappy  (k=440, d=30)", primary),
+            ("Smooth  (k=190, d=24)", sky),
+            ("Bouncy  (k=280, d=14)", mint),
+            ("Elastic (k=360, d=10)", accent),
+            ("Heavy   (k=180, m=2.2)", peach),
+        ];
+
+        self.ui.render(painter, &self.shaders, |slot, vp, p| {
+            if slot != "spring_lab" {
+                return;
+            }
+            let pad_x = 18.0;
+            let label_w = 185.0;
+            let track_x = vp.x + pad_x + label_w;
+            let track_w = (vp.width - pad_x * 2.0 - label_w - 54.0).max(80.0);
+            let row_h = (vp.height - 24.0) / 5.0;
+
+            p.line(
+                Point::new(track_x + 14.0, vp.y + 10.0),
+                Point::new(track_x + 14.0, vp.bottom() - 10.0),
+                1.0,
+                border,
+            );
+            p.line(
+                Point::new(track_x + track_w + 14.0, vp.y + 10.0),
+                Point::new(track_x + track_w + 14.0, vp.bottom() - 10.0),
+                1.0,
+                primary.with_alpha(0.38),
+            );
+
+            for (i, &(lbl, col)) in labels.iter().enumerate() {
+                let sp = self.race_springs[i];
+                let y = vp.y + 12.0 + i as f32 * row_h;
+                let cy = y + row_h * 0.5;
+
+                p.text_left_center(lbl, Rect::new(vp.x + pad_x, y, label_w, row_h), 11.5, text_soft, FontKind::Mono);
+
+                p.fill_rounded(Rect::new(track_x, cy - 2.0, track_w + 28.0, 4.0), 2.0, border);
+
+                let stretch = (sp.velocity.abs() * 6.0).clamp(0.0, 26.0);
+                let pill_w = 28.0 + stretch;
+                let pill_x = track_x + sp.value * track_w - stretch * 0.5;
+                let pill = Rect::new(pill_x, cy - 11.0, pill_w, 22.0);
+
+                p.shadow(pill, 11.0, Shadow::elevation(10.0, 2.0, col.with_alpha(0.28)));
+                p.quad(pill)
+                    .fill(col)
+                    .border(1.0, Color::WHITE.with_alpha(0.45))
+                    .radius(11.0)
+                    .draw();
+            }
+        });
+    }
+
+    fn render_headless_snapshot(
+        mut self,
+        out_path: &str,
+        width: u32,
+        height: u32,
+        page: usize,
+        theme_id: usize,
+        modal_open: bool,
+        focus_tabs: usize,
+    ) {
+        let mut renderer =
+            Renderer::new_headless(width, height).expect("headless wgpu renderer failed");
+        let silk = renderer.register_fragment_shader("pastel_silk", PASTEL_SILK_WGSL);
+        self.shaders.insert("pastel_silk".into(), silk);
+
+        self.page = page.min(3);
+        self.modal_open = modal_open;
+        self.apply_theme_by_id(theme_id, None);
+        if self.page == 1 {
+            self.race_target = 0.68;
+            for s in &mut self.race_springs {
+                s.set_target(self.race_target);
+            }
+        }
+        self.sync_bindings();
+
+        let logical_size = Size::new(width as f32, height as f32);
+        // Step springs so enter animations settle cleanly before snapshot
+        for step in 0..75 {
+            self.elapsed = step as f32 * (1.0 / 60.0);
+            for s in &mut self.race_springs {
+                s.step(1.0 / 60.0);
+            }
+            self.sync_bindings();
+            self.ui
+                .update_with_measurer(1.0 / 60.0, logical_size, &self.bindings, &renderer.fonts);
+        }
+
+        // Optional keyboard Tab traversal to verify focus rings visually
+        for _ in 0..focus_tabs {
+            self.ui.on_key(Key::Tab, KeyState::Pressed, &self.bindings);
+        }
+        if focus_tabs > 0 {
+            for _ in 0..20 {
+                self.ui
+                    .update_with_measurer(1.0 / 60.0, logical_size, &self.bindings, &renderer.fonts);
+            }
+        }
+
+        let mut draw_list = DrawList::new();
+        {
+            let mut painter = Painter::new(
+                &mut draw_list,
+                &mut renderer.fonts,
+                (width, height),
+                1.0,
+                Point::new(-1000.0, -1000.0),
+                1.25,
+            );
+            self.render_ui(&mut painter);
+        }
+        renderer
+            .save_png(out_path, &draw_list, 1.25, 1.0)
+            .expect("failed to save headless PNG snapshot");
+    }
 }
 
 impl TesseraApp for ShowcaseApp {
@@ -573,81 +714,44 @@ impl TesseraApp for ShowcaseApp {
     }
 
     fn render(&mut self, _ctx: &FrameContext<'_>, painter: &mut Painter<'_>) {
-        let primary = self.bindings.get("theme.primary").and_then(UiValue::as_color).unwrap_or(Color::hex(0xB4BEFE));
-        let accent = self.bindings.get("theme.accent").and_then(UiValue::as_color).unwrap_or(Color::hex(0xF5C2E7));
-        let mint = self.bindings.get("theme.accent_mint").and_then(UiValue::as_color).unwrap_or(Color::hex(0xA6E3A1));
-        let peach = self.bindings.get("theme.accent_peach").and_then(UiValue::as_color).unwrap_or(Color::hex(0xFAB387));
-        let sky = self.bindings.get("theme.accent_sky").and_then(UiValue::as_color).unwrap_or(Color::hex(0x89DCEB));
-        let text_soft = self.bindings.get("theme.text_soft").and_then(UiValue::as_color).unwrap_or(Color::hex(0xA6ADC8));
-        let border = self.bindings.get("theme.border").and_then(UiValue::as_color).unwrap_or(Color::hexa(0xCAD3F51A));
-
-        let labels = [
-            ("Snappy  (k=440, d=30)", primary),
-            ("Smooth  (k=190, d=24)", sky),
-            ("Bouncy  (k=280, d=14)", mint),
-            ("Elastic (k=360, d=10)", accent),
-            ("Heavy   (k=180, m=2.2)", peach),
-        ];
-
-        self.ui.render(painter, &self.shaders, |slot, vp, p| {
-            if slot != "spring_lab" {
-                return;
-            }
-            let pad_x = 18.0;
-            let label_w = 185.0;
-            let track_x = vp.x + pad_x + label_w;
-            let track_w = (vp.width - pad_x * 2.0 - label_w - 54.0).max(80.0);
-            let row_h = (vp.height - 24.0) / 5.0;
-
-            // Start & target finish reference lines
-            p.line(
-                Point::new(track_x + 14.0, vp.y + 10.0),
-                Point::new(track_x + 14.0, vp.bottom() - 10.0),
-                1.0,
-                border,
-            );
-            p.line(
-                Point::new(track_x + track_w + 14.0, vp.y + 10.0),
-                Point::new(track_x + track_w + 14.0, vp.bottom() - 10.0),
-                1.0,
-                primary.with_alpha(0.35),
-            );
-
-            for (i, &(lbl, col)) in labels.iter().enumerate() {
-                let sp = self.race_springs[i];
-                let y = vp.y + 12.0 + i as f32 * row_h;
-                let cy = y + row_h * 0.5;
-
-                p.text_left_center(lbl, Rect::new(vp.x + pad_x, y, label_w, row_h), 11.5, text_soft, FontKind::Mono);
-
-                // Subtle rail
-                p.fill_rounded(Rect::new(track_x, cy - 2.0, track_w + 28.0, 4.0), 2.0, border);
-
-                // Velocity-stretched glowing capsule (squish & stretch physics!)
-                let stretch = (sp.velocity.abs() * 6.0).clamp(0.0, 26.0);
-                let pill_w = 28.0 + stretch;
-                let pill_x = track_x + sp.value * track_w - stretch * 0.5;
-                let pill = Rect::new(pill_x, cy - 11.0, pill_w, 22.0);
-
-                p.shadow(pill, 11.0, Shadow::elevation(12.0, 2.0, col.with_alpha(0.35)));
-                p.quad(pill)
-                    .fill(col)
-                    .border(1.0, Color::WHITE.with_alpha(0.35))
-                    .radius(11.0)
-                    .draw();
-            }
-        });
+        self.render_ui(painter);
     }
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(pos) = args.iter().position(|a| a == "--snapshot") {
+        let out_path = args
+            .get(pos + 1)
+            .cloned()
+            .unwrap_or_else(|| "snapshot.png".to_string());
+        let get_usize = |flag: &str, default: usize| -> usize {
+            args.iter()
+                .position(|a| a == flag)
+                .and_then(|i| args.get(i + 1))
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(default)
+        };
+        let page = get_usize("--page", 0);
+        let theme_id = get_usize("--theme", 0);
+        let width = get_usize("--width", 1200) as u32;
+        let height = get_usize("--height", 780) as u32;
+        let focus_tabs = get_usize("--focus-tabs", 0);
+        let modal_open = args.iter().any(|a| a == "--modal");
+
+        ShowcaseApp::new().render_headless_snapshot(
+            &out_path, width, height, page, theme_id, modal_open, focus_tabs,
+        );
+        return;
+    }
+
     let config = WindowConfig::new("Tessera — Component & Animation Studio")
-        .with_size(1180.0, 760.0)
+        .with_size(1200.0, 780.0)
         .with_min_size(860.0, 560.0)
         .with_chrome(ChromeMode::CustomBorderless)
         .with_corners(WindowCorners::Round)
         .with_native_border(NativeBorder::Hidden)
-        .with_dark_mode(true);
+        .with_dark_mode(false);
 
     tessera::run(config, ShowcaseApp::new());
 }

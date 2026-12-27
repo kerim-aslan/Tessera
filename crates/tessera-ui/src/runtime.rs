@@ -15,6 +15,7 @@ use tessera_core::{
 };
 use tessera_lang::{Document, Expr};
 use tessera_render::{FontKind, Painter, ShaderId, ShaderParams};
+use tessera_theme::Theme;
 
 use crate::anim_state::ControlAnim;
 use crate::icons::{draw_named_icon, draw_spinner};
@@ -124,10 +125,12 @@ pub struct TessRuntime {
     hovered: Option<NodeId>,
     pressed: Option<NodeId>,
     focused: Option<NodeId>,
+    focus_visible: bool,
     dragging_slider: Option<NodeId>,
     dragging_scrollbar: Option<NodeId>,
     hover_start: Instant,
     clock: f32,
+    active_theme: Theme,
     tooltip_text: Option<(String, Rect)>,
     tooltip_alpha: Spring,
     tooltip_slide: Spring,
@@ -221,16 +224,18 @@ impl TessRuntime {
             hovered: None,
             pressed: None,
             focused: None,
+            focus_visible: false,
             dragging_slider: None,
             dragging_scrollbar: None,
             hover_start: Instant::now(),
             clock: 0.0,
+            active_theme: *init_bindings.theme(),
             tooltip_text: None,
             tooltip_alpha: Spring::new(0.0, SpringConfig::new(360.0, 28.0, 1.0)),
             tooltip_slide: Spring::new(5.0, SpringConfig::new(360.0, 28.0, 1.0)),
-            tooltip_bg: Color::hex(0x272A3C),
-            tooltip_border: Color::hexa(0xCAD3F533),
-            tooltip_fg: Color::hex(0xE8ECFC),
+            tooltip_bg: init_bindings.theme().palette.bg_elevated,
+            tooltip_border: init_bindings.theme().palette.border_strong,
+            tooltip_fg: init_bindings.theme().palette.text_primary,
         }
     }
 
@@ -362,6 +367,7 @@ impl TessRuntime {
         let theme_changed = bindings.theme_version() != self.last_synced_theme_ver;
         if theme_changed {
             self.last_synced_theme_ver = bindings.theme_version();
+            self.active_theme = *bindings.theme();
             if let Some(c) = bindings.get("theme.card").and_then(UiValue::as_color) {
                 self.tooltip_bg = c;
             }
@@ -616,6 +622,7 @@ impl TessRuntime {
                                 non_empty,
                             } => {
                                 self.focused = Some(hit_id);
+                                self.focus_visible = false;
                                 // Clicking the right-hand clear button clears the input immediately.
                                 if clearable && non_empty && position.x >= rect.right() - 28.0 {
                                     let (expr, scope) = if let Some(n) = self.tree.get_mut(hit_id) {
@@ -668,6 +675,7 @@ impl TessRuntime {
                             }
                             PressAction::Slider => {
                                 self.focused = Some(hit_id);
+                                self.focus_visible = false;
                                 self.dragging_slider = Some(hit_id);
                                 if let Some(act) = self.emit_slider_value(hit_id, position.x, bindings)
                                 {
@@ -677,6 +685,7 @@ impl TessRuntime {
                             }
                             PressAction::ToggleBool(next_val) => {
                                 self.focused = Some(hit_id);
+                                self.focus_visible = false;
                                 self.fire_node_change(
                                     hit_id,
                                     UiValue::Bool(next_val),
@@ -687,6 +696,7 @@ impl TessRuntime {
                             }
                             PressAction::Custom(r) => {
                                 self.focused = Some(hit_id);
+                                self.focus_visible = false;
                                 if let Some(n) = self.tree.get_mut(hit_id) {
                                     if let WidgetKind::Custom { widget, .. } = &mut n.widget {
                                         widget.on_pointer(event, r);
@@ -696,6 +706,7 @@ impl TessRuntime {
                             }
                             PressAction::Other => {
                                 self.focused = None;
+                                self.focus_visible = false;
                                 return (true, actions);
                             }
                         }
@@ -850,6 +861,7 @@ impl TessRuntime {
         // Tab / Shift+Tab focus traversal (trapped inside topmost modal if open)
         if key == Key::Tab {
             self.cycle_focus(!self.modifiers.shift);
+            self.focus_visible = self.focused.is_some();
             return (true, actions);
         }
 
@@ -870,7 +882,7 @@ impl TessRuntime {
             }
         }
 
-        // Non-TextInput focused widget keyboard activation (Space / Enter / Escape)
+        // Non-TextInput focused widget keyboard activation (Space / Enter / Arrows / Escape)
         let is_text_input = matches!(
             self.tree.get(fid).map(|n| &n.widget),
             Some(WidgetKind::TextInput { .. })
@@ -878,8 +890,50 @@ impl TessRuntime {
         if !is_text_input {
             match key {
                 Key::Escape => {
+                    let in_modal = self
+                        .tree
+                        .root
+                        .and_then(|r| self.find_topmost_modal(r))
+                        .is_some();
                     self.focused = None;
-                    return (true, actions);
+                    self.focus_visible = false;
+                    // Allow Escape to bubble up to close an open modal/drawer cleanly.
+                    return (!in_modal, actions);
+                }
+                Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown | Key::Home | Key::End => {
+                    if let Some(n) = self.tree.get(fid) {
+                        if let WidgetKind::Slider {
+                            value,
+                            min,
+                            max,
+                            step,
+                            ..
+                        } = n.widget
+                        {
+                            let range = (max - min).max(1e-5);
+                            let inc = if step > 0.0 {
+                                step
+                            } else {
+                                range * 0.02
+                            };
+                            let mult = if self.modifiers.shift { 5.0 } else { 1.0 };
+                            let next = match key {
+                                Key::ArrowLeft | Key::ArrowDown => (value - inc * mult).clamp(min, max),
+                                Key::ArrowRight | Key::ArrowUp => (value + inc * mult).clamp(min, max),
+                                Key::Home => min,
+                                Key::End => max,
+                                _ => value,
+                            };
+                            self.fire_node_change(
+                                fid,
+                                UiValue::Number(next as f64),
+                                bindings,
+                                &mut actions,
+                            );
+                            return (true, actions);
+                        }
+                    }
+                    return (false, actions);
                 }
                 Key::Space | Key::Enter => {
                     if let Some(n) = self.tree.get(fid) {
@@ -949,6 +1003,7 @@ impl TessRuntime {
             match key {
                 Key::Escape => {
                     self.focused = None;
+                    self.focus_visible = false;
                     return (true, actions);
                 }
                 Key::Home => {
@@ -985,6 +1040,17 @@ impl TessRuntime {
                         chars.clear();
                         *cursor = 0;
                         *select_all = false;
+                        changed = true;
+                    } else if self.modifiers.ctrl && *cursor > 0 {
+                        let mut i = *cursor;
+                        while i > 0 && chars[i - 1].is_whitespace() {
+                            i -= 1;
+                        }
+                        while i > 0 && !chars[i - 1].is_whitespace() {
+                            i -= 1;
+                        }
+                        chars.drain(i..*cursor);
+                        *cursor = i;
                         changed = true;
                     } else if *cursor > 0 {
                         chars.remove(*cursor - 1);
@@ -1687,7 +1753,10 @@ impl TessRuntime {
                     .set_target(if is_hover && !n.style.disabled { 1.0 } else { 0.0 });
                 moving |= anim.hover_t.step(dt);
 
-                anim.focus_t.set_target(if is_focus { 1.0 } else { 0.0 });
+                let show_focus = is_focus
+                    && (self.focus_visible
+                        || matches!(n.widget, WidgetKind::TextInput { .. }));
+                anim.focus_t.set_target(if show_focus { 1.0 } else { 0.0 });
                 moving |= anim.focus_t.step(dt);
 
                 if n.style.enter {
@@ -2026,7 +2095,7 @@ impl TessRuntime {
             .as_ref()
             .map(|a| a.offset_y.value)
             .unwrap_or(0.0);
-        let mut local_alpha = if node.style.disabled { 0.45 } else { 1.0 };
+        let mut local_alpha = if node.style.disabled { 0.54 } else { 1.0 };
 
         if node.style.enter {
             if let Some(a) = &node.visual_anim {
@@ -2078,14 +2147,18 @@ impl TessRuntime {
             painter.clear(bg);
         }
 
+        let is_dark = self.active_theme.is_dark;
+        let p = &self.active_theme.palette;
+
         if node.style.shadow_blur > 0.0 {
+            let shadow_alpha = if is_dark { 0.36 } else { 0.13 };
             painter.shadow(
                 rect,
                 node.style.radius,
                 Shadow::elevation(
                     node.style.shadow_blur,
-                    node.style.shadow_blur * 0.3,
-                    Color::BLACK.with_alpha(0.38 * node_alpha),
+                    node.style.shadow_blur * 0.28,
+                    Color::BLACK.with_alpha(shadow_alpha * node_alpha),
                 ),
             );
         }
@@ -2113,10 +2186,20 @@ impl TessRuntime {
             } else {
                 q = q.fill(bg);
             }
+            let hl = if is_dark {
+                node.style.highlight
+            } else {
+                // On bright pastel surfaces, suppress dark-mode specular glare except on primary accents
+                if bg.r < 0.78 || bg.g < 0.78 || bg.b < 0.78 {
+                    node.style.highlight * 0.65
+                } else {
+                    0.0
+                }
+            };
             q.border(node.style.border_width, border_col)
                 .radius(node.style.radius)
                 .grain(node.style.grain)
-                .highlight(node.style.highlight)
+                .highlight(hl)
                 .draw();
         }
 
@@ -2136,7 +2219,7 @@ impl TessRuntime {
                     .style
                     .active_style
                     .border_color
-                    .unwrap_or(Color::hex(0xB4BEFE));
+                    .unwrap_or(p.accent);
                 painter.fill_rounded(bar, 1.25, accent);
             } else {
                 let r = (node.style.radius.top_left - 2.5).max(5.0);
@@ -2149,20 +2232,24 @@ impl TessRuntime {
                 painter.shadow(
                     pill,
                     r,
-                    Shadow::elevation(10.0, 2.5, Color::BLACK.with_alpha(0.24)),
+                    Shadow::elevation(
+                        if is_dark { 10.0 } else { 7.0 },
+                        2.0,
+                        Color::BLACK.with_alpha(if is_dark { 0.24 } else { 0.09 }),
+                    ),
                 );
                 painter
                     .quad(pill)
-                    .fill(node.style.active_style.bg.unwrap_or(self.tooltip_bg))
+                    .fill(node.style.active_style.bg.unwrap_or(p.bg_elevated))
                     .border(
                         1.0,
                         node.style
                             .active_style
                             .border_color
-                            .unwrap_or(self.tooltip_border),
+                            .unwrap_or(p.border_strong),
                     )
                     .radius(r)
-                    .highlight(0.11)
+                    .highlight(if is_dark { 0.11 } else { 0.0 })
                     .draw();
             }
         }
@@ -2189,12 +2276,17 @@ impl TessRuntime {
             .map(|a| a.focus_t.value.clamp(0.0, 1.0))
             .unwrap_or(0.0);
 
-        // Keyboard focus ring for non-TextInput focusable widgets
-        if focus_t > 0.05 && !matches!(node.widget, WidgetKind::TextInput { .. }) {
+        // Keyboard focus ring (`:focus-visible`) for non-TextInput focusable widgets
+        if focus_t > 0.04 && !matches!(node.widget, WidgetKind::TextInput { .. }) {
+            painter.fill_rounded(
+                rect.inflate(3.5),
+                node.style.radius.top_left + 3.5,
+                p.accent.with_alpha(0.14 * focus_t),
+            );
             painter.stroke_rounded(
                 rect.inflate(2.0),
                 node.style.radius.top_left + 2.0,
-                Border::new(1.8, Color::hex(0xB4BEFE).with_alpha(0.55 * focus_t)),
+                Border::new(1.75, p.accent.with_alpha(0.78 * focus_t)),
             );
         }
 
@@ -2366,12 +2458,12 @@ impl TessRuntime {
                 let accent = if node.style.border_color.a > 0.05 {
                     node.style.border_color
                 } else {
-                    Color::hex(0xB4BEFE)
+                    p.accent
                 };
                 let track_bg = if node.style.bg.a > 0.05 {
                     node.style.bg
                 } else {
-                    Color::hexa(0xCAD3F522)
+                    p.bg_active
                 };
                 if let Some(lbl) = label {
                     painter.text(lbl, Point::new(x, rect.y + 1.0), 11.5, fg.with_alpha(0.75));
@@ -2417,7 +2509,11 @@ impl TessRuntime {
                 painter.shadow(
                     knob_rect,
                     r,
-                    Shadow::elevation(6.0, 1.8, Color::BLACK.with_alpha(0.36 * node_alpha)),
+                    Shadow::elevation(
+                        5.5,
+                        1.5,
+                        Color::BLACK.with_alpha((if is_dark { 0.34 } else { 0.16 }) * node_alpha),
+                    ),
                 );
                 painter
                     .quad(knob_rect)
@@ -2438,19 +2534,23 @@ impl TessRuntime {
                     painter.shadow(
                         br,
                         6.0,
-                        Shadow::elevation(8.0, 2.0, Color::BLACK.with_alpha(0.26 * ba)),
+                        Shadow::elevation(
+                            8.0,
+                            2.0,
+                            Color::BLACK.with_alpha((if is_dark { 0.26 } else { 0.12 }) * ba),
+                        ),
                     );
                     painter
                         .quad(br)
                         .fill(accent.with_alpha(0.96 * ba))
                         .radius(6.0)
-                        .highlight(0.15)
+                        .highlight(if is_dark { 0.14 } else { 0.0 })
                         .draw();
                     painter.text_centered(
                         &val_str,
                         br,
                         10.5,
-                        Color::hex(0x11121A).with_alpha(ba),
+                        p.on_accent.with_alpha(ba),
                         FontKind::Mono,
                     );
                 }
@@ -2543,11 +2643,16 @@ impl TessRuntime {
                     );
                 }
                 let sw = Rect::new(rect.right() - 40.0, rect.center().y - 11.0, 40.0, 22.0);
-                let thumb_shadow = Shadow::elevation(5.5, 1.6, Color::BLACK.with_alpha(0.32 * node_alpha));
+                let thumb_shadow = Shadow::elevation(
+                    5.0,
+                    1.5,
+                    Color::BLACK.with_alpha((if is_dark { 0.30 } else { 0.14 }) * node_alpha),
+                );
+                let off_border = p.border_strong;
                 match node.style.motion.as_str() {
                     "minimal" => {
                         let track_col = Color::TRANSPARENT.lerp(accent, t);
-                        let bcol = self.tooltip_border.lerp(accent, t);
+                        let bcol = off_border.lerp(accent, t);
                         painter
                             .quad(sw)
                             .fill(track_col)
@@ -2557,7 +2662,7 @@ impl TessRuntime {
                         let ks = 13.0 + t * 2.0;
                         let kx = sw.x + 4.0 + t * (sw.width - ks - 7.5);
                         let kr = Rect::new(kx, sw.center().y - ks * 0.5, ks, ks);
-                        let kcol = fg.with_alpha(0.72).lerp(Color::WHITE, t);
+                        let kcol = fg.with_alpha(0.62).lerp(Color::WHITE, t);
                         if t > 0.1 {
                             painter.shadow(kr, ks * 0.5, thumb_shadow);
                         }
@@ -2568,16 +2673,16 @@ impl TessRuntime {
                         painter
                             .quad(sw)
                             .fill(track_col)
-                            .border(1.0, Color::hexa(0xCAD3F522).lerp(accent, t))
+                            .border(1.0, off_border.lerp(accent, t))
                             .radius(11.0)
-                            .highlight(0.10 * t)
+                            .highlight(if is_dark { 0.10 * t } else { 0.0 })
                             .draw();
                         if t > 0.15 {
                             painter.line(
                                 Point::new(sw.x + 9.5, sw.center().y - 3.8),
                                 Point::new(sw.x + 9.5, sw.center().y + 3.8),
                                 1.65,
-                                Color::hex(0x11121A).with_alpha(0.72 * t),
+                                p.on_accent.with_alpha(0.82 * t),
                             );
                         }
                         if t < 0.85 {
@@ -2597,9 +2702,9 @@ impl TessRuntime {
                         painter
                             .quad(sw)
                             .fill(track_col)
-                            .border(1.0, Color::hexa(0xCAD3F522).lerp(accent, t))
+                            .border(1.0, off_border.lerp(accent, t))
                             .radius(11.0)
-                            .highlight(0.10 * t)
+                            .highlight(if is_dark { 0.10 * t } else { 0.0 })
                             .draw();
                         let kw = 16.0 + (vel * 0.12).clamp(0.0, 2.0);
                         let kx = sw.x + 3.0 + raw_t.clamp(-0.06, 1.06) * 18.0;
@@ -2612,9 +2717,9 @@ impl TessRuntime {
                         painter
                             .quad(sw)
                             .fill(track_col)
-                            .border(1.0, Color::hexa(0xCAD3F522).lerp(accent, t))
+                            .border(1.0, off_border.lerp(accent, t))
                             .radius(11.0)
-                            .highlight(0.10 * t)
+                            .highlight(if is_dark { 0.10 * t } else { 0.0 })
                             .draw();
                         let stretch = (vel * 0.35).clamp(0.0, 5.0);
                         let kw = 16.0 + stretch;
@@ -2641,11 +2746,16 @@ impl TessRuntime {
                 if node.style.motion == "pop" && pulse > 0.01 {
                     box_r = scale_rect_centered(box_r, 1.0 + pulse * 0.16);
                 }
+                let idle_ring = if is_dark {
+                    p.border_strong
+                } else {
+                    p.border_strong.mul_alpha(1.45)
+                };
                 if node.style.motion == "fill" {
                     painter
                         .quad(box_r)
                         .fill(bg)
-                        .border(1.3, self.tooltip_border.lerp(accent, t))
+                        .border(1.35, idle_ring.lerp(accent, t))
                         .radius(5.0)
                         .draw();
                     if t > 0.02 {
@@ -2661,7 +2771,7 @@ impl TessRuntime {
                     painter
                         .quad(box_r)
                         .fill(bg.lerp(accent, t))
-                        .border(1.3, self.tooltip_border.lerp(accent, t))
+                        .border(1.35, idle_ring.lerp(accent, t))
                         .radius(5.0)
                         .draw();
                 }
@@ -2670,7 +2780,8 @@ impl TessRuntime {
                     let p0 = Point::new(c.x - 4.0, c.y + 0.2);
                     let p1 = Point::new(c.x - 1.2, c.y + 3.2);
                     let p2 = Point::new(c.x + 4.4, c.y - 3.0);
-                    let ck = Color::hex(0x161720)
+                    let ck = p
+                        .on_accent
                         .with_alpha(if node.style.motion == "pop" { t } else { 1.0 });
                     if node.style.motion == "pop" {
                         painter.line(p0, p1, 1.9, ck);
@@ -2726,6 +2837,11 @@ impl TessRuntime {
                         Border::new(1.6, accent.with_alpha(pulse * 0.65)),
                     );
                 }
+                let idle_ring = if is_dark {
+                    p.border_strong
+                } else {
+                    p.border_strong.mul_alpha(1.45)
+                };
                 if node.style.motion == "ring" {
                     let bw = 1.5 + t * 4.2;
                     painter
@@ -2735,14 +2851,14 @@ impl TessRuntime {
                         } else {
                             bg
                         })
-                        .border(bw, self.tooltip_border.lerp(accent, t))
+                        .border(bw, idle_ring.lerp(accent, t))
                         .radius(9.0)
                         .draw();
                 } else {
                     painter
                         .quad(ring)
                         .fill(bg)
-                        .border(1.5, self.tooltip_border.lerp(accent, t))
+                        .border(1.5, idle_ring.lerp(accent, t))
                         .radius(9.0)
                         .draw();
                     if raw_t > 0.05 {
@@ -2936,9 +3052,9 @@ impl TessRuntime {
             let bar_y =
                 rect.y + (scroll_val / max_scroll).clamp(0.0, 1.0) * (rect.height - bar_h);
             let bar_col = if self.dragging_scrollbar == Some(id) {
-                Color::hexa(0xB4BEFEAA)
+                p.accent.with_alpha(0.75)
             } else {
-                Color::hexa(0xCAD3F53A)
+                p.border_strong.mul_alpha(if is_dark { 1.25 } else { 1.15 })
             };
             painter.fill_rounded(
                 Rect::new(rect.right() - 7.0, bar_y + 4.0, 4.0, (bar_h - 8.0).max(16.0)),

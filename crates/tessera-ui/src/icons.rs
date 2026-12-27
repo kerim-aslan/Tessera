@@ -245,8 +245,8 @@ pub fn draw_named_icon(painter: &mut Painter<'_>, name: &str, c: Point, color: C
         "logo" => {
             painter.fill_rounded(Rect::new(c.x - 7.5, c.y - 7.5, 6.5, 6.5), 1.8, color);
             painter.fill_rounded(Rect::new(c.x + 0.5, c.y - 7.5, 6.5, 6.5), 1.8, color.with_alpha(0.45));
-            painter.fill_rounded(Rect::new(c.x - 7.5, c.y + 0.5, 6.5, 6.5), 1.8, Color::WHITE.with_alpha(0.20));
-            painter.fill_rounded(Rect::new(c.x + 0.5, c.y + 0.5, 6.5, 6.5), 1.8, Color::WHITE.with_alpha(0.90));
+            painter.fill_rounded(Rect::new(c.x - 7.5, c.y + 0.5, 6.5, 6.5), 1.8, color.with_alpha(0.30));
+            painter.fill_rounded(Rect::new(c.x + 0.5, c.y + 0.5, 6.5, 6.5), 1.8, color.with_alpha(0.78));
         }
         _ => {
             draw_arc(painter, c, 4.0, -FRAC_PI_2, TAU - FRAC_PI_2, 1.25, color, 12);

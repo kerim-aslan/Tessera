@@ -1,10 +1,12 @@
 //! `wgpu` surface, pipeline manager, quad/line/texture/text batching, and custom WGSL shader execution.
 
+use std::path::Path;
 use std::sync::Arc;
 use wgpu::util::DeviceExt;
 use winit::window::Window;
 
 use crate::painter::{DrawCommand, DrawList, TextureId, FONT_ATLAS_TEXTURE_ID};
+use crate::png::write_png_rgba;
 use crate::shader::{
     CustomShaderUniforms, LineInstance, QuadGlobals, QuadInstance, ShaderId, TexturedInstance,
     CUSTOM_SHADER_PRELUDE, SDF_LINE_WGSL, SDF_QUAD_WGSL, TEXTURED_QUAD_WGSL,
@@ -17,6 +19,8 @@ pub enum RenderError {
     NoAdapter,
     DeviceRequest(String),
     ShaderCompile(String),
+    OffscreenReadback(String),
+    Io(String),
 }
 
 impl std::fmt::Display for RenderError {
@@ -26,6 +30,8 @@ impl std::fmt::Display for RenderError {
             Self::NoAdapter => write!(f, "No compatible GPU adapter found"),
             Self::DeviceRequest(e) => write!(f, "Failed to request GPU device: {e}"),
             Self::ShaderCompile(e) => write!(f, "Shader error: {e}"),
+            Self::OffscreenReadback(e) => write!(f, "Offscreen readback error: {e}"),
+            Self::Io(e) => write!(f, "I/O error: {e}"),
         }
     }
 }
@@ -67,13 +73,25 @@ enum Batch {
     },
 }
 
+enum RenderTarget {
+    Surface {
+        surface: wgpu::Surface<'static>,
+        config: wgpu::SurfaceConfiguration,
+        supported_alpha_modes: Vec<wgpu::CompositeAlphaMode>,
+    },
+    Offscreen {
+        texture: wgpu::Texture,
+        view: wgpu::TextureView,
+        width: u32,
+        height: u32,
+    },
+}
+
 pub struct Renderer {
-    surface: wgpu::Surface<'static>,
+    target: RenderTarget,
     device: wgpu::Device,
     queue: wgpu::Queue,
-    config: wgpu::SurfaceConfiguration,
     format: wgpu::TextureFormat,
-    supported_alpha_modes: Vec<wgpu::CompositeAlphaMode>,
 
     // Shared globals uniform
     quad_globals_buf: wgpu::Buffer,
@@ -171,6 +189,67 @@ impl Renderer {
             desired_maximum_frame_latency: 2,
         };
         surface.configure(&device, &config);
+
+        let target = RenderTarget::Surface {
+            surface,
+            config,
+            supported_alpha_modes: caps.alpha_modes,
+        };
+        Ok(Self::from_target(target, device, queue, format, width, height))
+    }
+
+    /// Creates a silent, windowless offscreen GPU renderer for headless PNG snapshots and visual CI.
+    pub fn new_headless(width: u32, height: u32) -> Result<Self, RenderError> {
+        let width = width.max(1);
+        let height = height.max(1);
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::DX12 | wgpu::Backends::VULKAN | wgpu::Backends::PRIMARY,
+            ..Default::default()
+        });
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+        }))
+        .or_else(|| {
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::LowPower,
+                compatible_surface: None,
+                force_fallback_adapter: true,
+            }))
+        })
+        .ok_or(RenderError::NoAdapter)?;
+
+        let (device, queue) = pollster::block_on(adapter.request_device(
+            &wgpu::DeviceDescriptor {
+                label: Some("tessera-headless-device"),
+                required_features: wgpu::Features::empty(),
+                required_limits: adapter.limits(),
+                memory_hints: wgpu::MemoryHints::Performance,
+            },
+            None,
+        ))
+        .map_err(|e| RenderError::DeviceRequest(e.to_string()))?;
+
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let (texture, view) = create_offscreen_target(&device, width, height, format);
+        let target = RenderTarget::Offscreen {
+            texture,
+            view,
+            width,
+            height,
+        };
+        Ok(Self::from_target(target, device, queue, format, width, height))
+    }
+
+    fn from_target(
+        target: RenderTarget,
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        format: wgpu::TextureFormat,
+        width: u32,
+        height: u32,
+    ) -> Self {
 
         // Shared globals
         let quad_globals = QuadGlobals {
@@ -379,13 +458,11 @@ impl Renderer {
         let (custom_uniform_buf, custom_uniform_bg) =
             create_custom_uniform_buffer(&device, &custom_bgl, INITIAL_CUSTOM_DRAWS);
 
-        Ok(Self {
-            surface,
+        Self {
+            target,
             device,
             queue,
-            config,
             format,
-            supported_alpha_modes: caps.alpha_modes,
             quad_globals_buf,
             quad_globals_bg,
             quad_pipeline,
@@ -413,16 +490,23 @@ impl Renderer {
             frame_tex_insts: Vec::with_capacity(1024),
             frame_custom_uniforms: Vec::with_capacity(16),
             frame_batches: Vec::with_capacity(64),
-        })
+        }
     }
 
     /// Reconfigures the swapchain alpha compositing mode at runtime (e.g. toggling Mica/Acrylic).
     pub fn set_transparent(&mut self, transparent: bool) {
-        let next = pick_alpha_mode(&self.supported_alpha_modes, transparent);
-        if self.config.alpha_mode != next {
-            self.config.alpha_mode = next;
-            if self.config.width > 0 && self.config.height > 0 {
-                self.surface.configure(&self.device, &self.config);
+        if let RenderTarget::Surface {
+            surface,
+            config,
+            supported_alpha_modes,
+        } = &mut self.target
+        {
+            let next = pick_alpha_mode(supported_alpha_modes, transparent);
+            if config.alpha_mode != next {
+                config.alpha_mode = next;
+                if config.width > 0 && config.height > 0 {
+                    surface.configure(&self.device, config);
+                }
             }
         }
     }
@@ -567,18 +651,42 @@ impl Renderer {
         if width == 0 || height == 0 {
             return;
         }
-        self.config.width = width;
-        self.config.height = height;
-        self.surface.configure(&self.device, &self.config);
+        match &mut self.target {
+            RenderTarget::Surface {
+                surface, config, ..
+            } => {
+                config.width = width;
+                config.height = height;
+                surface.configure(&self.device, config);
+            }
+            RenderTarget::Offscreen {
+                texture,
+                view,
+                width: w,
+                height: h,
+            } => {
+                if *w != width || *h != height {
+                    let (tex, v) = create_offscreen_target(&self.device, width, height, self.format);
+                    *texture = tex;
+                    *view = v;
+                    *w = width;
+                    *h = height;
+                }
+            }
+        }
     }
 
     pub fn surface_size(&self) -> (u32, u32) {
-        (self.config.width, self.config.height)
+        match &self.target {
+            RenderTarget::Surface { config, .. } => (config.width, config.height),
+            RenderTarget::Offscreen { width, height, .. } => (*width, *height),
+        }
     }
 
-    pub fn render(&mut self, list: &DrawList, time: f32, scale_factor: f32) {
-        if self.config.width == 0 || self.config.height == 0 {
-            return;
+    fn prepare_batches(&mut self, list: &DrawList, time: f32, scale_factor: f32) -> (u32, u32) {
+        let (surf_w, surf_h) = self.surface_size();
+        if surf_w == 0 || surf_h == 0 {
+            return (0, 0);
         }
 
         // Upload dirty R8 font atlas pixels if new glyphs were rasterized this frame.
@@ -714,7 +822,7 @@ impl Renderer {
 
         // Upload frame data
         let globals = QuadGlobals {
-            viewport_size: [self.config.width as f32, self.config.height as f32],
+            viewport_size: [surf_w as f32, surf_h as f32],
             time,
             scale_factor,
         };
@@ -749,22 +857,131 @@ impl Renderer {
                 bytemuck::cast_slice(&self.frame_custom_uniforms),
             );
         }
+        (surf_w, surf_h)
+    }
 
-        let frame = match self.surface.get_current_texture() {
-            Ok(f) => f,
-            Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
-                self.surface.configure(&self.device, &self.config);
-                return;
+    fn record_pass(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        clear_rgba: [f32; 4],
+        surf_w: u32,
+        surf_h: u32,
+    ) {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("tessera-main-pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color {
+                        r: clear_rgba[0] as f64,
+                        g: clear_rgba[1] as f64,
+                        b: clear_rgba[2] as f64,
+                        a: clear_rgba[3] as f64,
+                    }),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+
+        let uniform_stride = std::mem::size_of::<CustomShaderUniforms>() as u32;
+
+        for batch in &self.frame_batches {
+            match *batch {
+                Batch::Quads { start, count } => {
+                    pass.set_pipeline(&self.quad_pipeline);
+                    pass.set_bind_group(0, &self.quad_globals_bg, &[]);
+                    pass.set_vertex_buffer(0, self.quad_instance_buf.slice(..));
+                    pass.draw(0..6, start..(start + count));
+                }
+                Batch::Lines { start, count } => {
+                    pass.set_pipeline(&self.line_pipeline);
+                    pass.set_bind_group(0, &self.quad_globals_bg, &[]);
+                    pass.set_vertex_buffer(0, self.line_instance_buf.slice(..));
+                    pass.draw(0..6, start..(start + count));
+                }
+                Batch::Textured {
+                    texture_id,
+                    start,
+                    count,
+                } => {
+                    if let Some(Some(tex)) = self.textures.get(texture_id.0) {
+                        pass.set_pipeline(&self.tex_pipeline);
+                        pass.set_bind_group(0, &self.quad_globals_bg, &[]);
+                        pass.set_bind_group(1, &tex.bind_group, &[]);
+                        pass.set_vertex_buffer(0, self.tex_instance_buf.slice(..));
+                        pass.draw(0..6, start..(start + count));
+                    }
+                }
+                Batch::Custom {
+                    shader_id,
+                    uniform_idx,
+                    clip_rect,
+                } => {
+                    if let Some(pipeline) = self.custom_pipelines.get(shader_id.0) {
+                        // Hardware scissor clipping guarantees custom WGSL shaders never overflow scroll/clip boxes.
+                        let mut scissor_applied = false;
+                        if clip_rect[2] >= 0.0 {
+                            let x0 = clip_rect[0].floor().clamp(0.0, surf_w as f32) as u32;
+                            let y0 = clip_rect[1].floor().clamp(0.0, surf_h as f32) as u32;
+                            let x1 = (clip_rect[0] + clip_rect[2])
+                                .ceil()
+                                .clamp(0.0, surf_w as f32) as u32;
+                            let y1 = (clip_rect[1] + clip_rect[3])
+                                .ceil()
+                                .clamp(0.0, surf_h as f32) as u32;
+                            if x1 <= x0 || y1 <= y0 {
+                                continue;
+                            }
+                            pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
+                            scissor_applied = true;
+                        }
+                        let offset = uniform_idx * uniform_stride;
+                        pass.set_pipeline(pipeline);
+                        pass.set_bind_group(0, &self.custom_uniform_bg, &[offset]);
+                        pass.draw(0..6, 0..1);
+                        if scissor_applied {
+                            pass.set_scissor_rect(0, 0, surf_w, surf_h);
+                        }
+                    }
+                }
             }
-            Err(wgpu::SurfaceError::Timeout | wgpu::SurfaceError::OutOfMemory) => return,
-            Err(_) => return,
+        }
+    }
+
+    pub fn render(&mut self, list: &DrawList, time: f32, scale_factor: f32) {
+        let (surf_w, surf_h) = self.prepare_batches(list, time, scale_factor);
+        if surf_w == 0 || surf_h == 0 {
+            return;
+        }
+
+        let (frame, alpha_mode) = match &self.target {
+            RenderTarget::Surface {
+                surface, config, ..
+            } => {
+                let f = match surface.get_current_texture() {
+                    Ok(f) => f,
+                    Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
+                        surface.configure(&self.device, config);
+                        return;
+                    }
+                    Err(wgpu::SurfaceError::Timeout | wgpu::SurfaceError::OutOfMemory) => return,
+                    Err(_) => return,
+                };
+                (f, config.alpha_mode)
+            }
+            RenderTarget::Offscreen { .. } => return,
         };
 
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
         let clear = list.clear_color.to_linear_array();
-        let clear_premul = if self.config.alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied {
+        let clear_premul = if alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied {
             [
                 clear[0] * clear[3],
                 clear[1] * clear[3],
@@ -780,98 +997,138 @@ impl Renderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("tessera-frame-encoder"),
             });
-
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("tessera-main-pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: clear_premul[0] as f64,
-                            g: clear_premul[1] as f64,
-                            b: clear_premul[2] as f64,
-                            a: clear_premul[3] as f64,
-                        }),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-            });
-
-            let uniform_stride = std::mem::size_of::<CustomShaderUniforms>() as u32;
-            let surf_w = self.config.width;
-            let surf_h = self.config.height;
-
-            for batch in &self.frame_batches {
-                match *batch {
-                    Batch::Quads { start, count } => {
-                        pass.set_pipeline(&self.quad_pipeline);
-                        pass.set_bind_group(0, &self.quad_globals_bg, &[]);
-                        pass.set_vertex_buffer(0, self.quad_instance_buf.slice(..));
-                        pass.draw(0..6, start..(start + count));
-                    }
-                    Batch::Lines { start, count } => {
-                        pass.set_pipeline(&self.line_pipeline);
-                        pass.set_bind_group(0, &self.quad_globals_bg, &[]);
-                        pass.set_vertex_buffer(0, self.line_instance_buf.slice(..));
-                        pass.draw(0..6, start..(start + count));
-                    }
-                    Batch::Textured {
-                        texture_id,
-                        start,
-                        count,
-                    } => {
-                        if let Some(Some(tex)) = self.textures.get(texture_id.0) {
-                            pass.set_pipeline(&self.tex_pipeline);
-                            pass.set_bind_group(0, &self.quad_globals_bg, &[]);
-                            pass.set_bind_group(1, &tex.bind_group, &[]);
-                            pass.set_vertex_buffer(0, self.tex_instance_buf.slice(..));
-                            pass.draw(0..6, start..(start + count));
-                        }
-                    }
-                    Batch::Custom {
-                        shader_id,
-                        uniform_idx,
-                        clip_rect,
-                    } => {
-                        if let Some(pipeline) = self.custom_pipelines.get(shader_id.0) {
-                            // Hardware scissor clipping guarantees custom WGSL shaders never overflow scroll/clip boxes.
-                            let mut scissor_applied = false;
-                            if clip_rect[2] >= 0.0 {
-                                let x0 = clip_rect[0].floor().clamp(0.0, surf_w as f32) as u32;
-                                let y0 = clip_rect[1].floor().clamp(0.0, surf_h as f32) as u32;
-                                let x1 = (clip_rect[0] + clip_rect[2])
-                                    .ceil()
-                                    .clamp(0.0, surf_w as f32) as u32;
-                                let y1 = (clip_rect[1] + clip_rect[3])
-                                    .ceil()
-                                    .clamp(0.0, surf_h as f32) as u32;
-                                if x1 <= x0 || y1 <= y0 {
-                                    continue;
-                                }
-                                pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
-                                scissor_applied = true;
-                            }
-                            let offset = uniform_idx * uniform_stride;
-                            pass.set_pipeline(pipeline);
-                            pass.set_bind_group(0, &self.custom_uniform_bg, &[offset]);
-                            pass.draw(0..6, 0..1);
-                            if scissor_applied {
-                                pass.set_scissor_rect(0, 0, surf_w, surf_h);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
+        self.record_pass(&mut encoder, &view, clear_premul, surf_w, surf_h);
         self.queue.submit(std::iter::once(encoder.finish()));
         frame.present();
     }
+
+    /// Renders `list` into the offscreen target and reads back tightly-packed RGBA8 pixels (`width * height * 4`).
+    pub fn render_to_rgba(
+        &mut self,
+        list: &DrawList,
+        time: f32,
+        scale_factor: f32,
+    ) -> Result<Vec<u8>, RenderError> {
+        let (surf_w, surf_h) = self.prepare_batches(list, time, scale_factor);
+        if surf_w == 0 || surf_h == 0 {
+            return Err(RenderError::OffscreenReadback("Zero-sized target".into()));
+        }
+
+        let RenderTarget::Offscreen {
+            texture,
+            view,
+            width,
+            height,
+        } = &self.target
+        else {
+            return Err(RenderError::OffscreenReadback(
+                "Renderer was not created with `Renderer::new_headless`".into(),
+            ));
+        };
+        let width = *width;
+        let height = *height;
+
+        let unpadded_bpr = width * 4;
+        let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let padded_bpr = unpadded_bpr.div_ceil(align) * align;
+        let buf_size = padded_bpr as u64 * height as u64;
+
+        let readback_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("tessera-offscreen-readback"),
+            size: buf_size,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+
+        let clear = list.clear_color.to_linear_array();
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("tessera-offscreen-encoder"),
+            });
+        self.record_pass(&mut encoder, view, clear, width, height);
+
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback_buf,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded_bpr),
+                    rows_per_image: Some(height),
+                },
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+
+        self.queue.submit(std::iter::once(encoder.finish()));
+
+        let slice = readback_buf.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |res| {
+            let _ = tx.send(res);
+        });
+        self.device.poll(wgpu::Maintain::Wait);
+        rx.recv()
+            .map_err(|e| RenderError::OffscreenReadback(e.to_string()))?
+            .map_err(|e| RenderError::OffscreenReadback(format!("{e:?}")))?;
+
+        let mapped = slice.get_mapped_range();
+        let mut rgba = Vec::with_capacity((unpadded_bpr * height) as usize);
+        for row in 0..height as usize {
+            let start = row * padded_bpr as usize;
+            rgba.extend_from_slice(&mapped[start..start + unpadded_bpr as usize]);
+        }
+        drop(mapped);
+        readback_buf.unmap();
+        Ok(rgba)
+    }
+
+    /// Renders `list` silently offscreen and saves the result as a PNG file on disk.
+    pub fn save_png(
+        &mut self,
+        path: impl AsRef<Path>,
+        list: &DrawList,
+        time: f32,
+        scale_factor: f32,
+    ) -> Result<(), RenderError> {
+        let (w, h) = self.surface_size();
+        let rgba = self.render_to_rgba(list, time, scale_factor)?;
+        write_png_rgba(path, w, h, &rgba).map_err(|e| RenderError::Io(e.to_string()))
+    }
+}
+
+fn create_offscreen_target(
+    device: &wgpu::Device,
+    width: u32,
+    height: u32,
+    format: wgpu::TextureFormat,
+) -> (wgpu::Texture, wgpu::TextureView) {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("tessera-offscreen-color"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    (texture, view)
 }
 
 fn pick_alpha_mode(

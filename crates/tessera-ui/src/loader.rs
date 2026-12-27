@@ -1232,17 +1232,17 @@ fn initial_widget(
             layout.pad_x = 14.0;
             layout.pad_y = 7.0;
             style.radius = CornerRadius::all(8.0);
-            style.bg = th_color(bindings, "theme.card", Color::hex(0x222536));
+            style.bg = th_color(bindings, "theme.card", Color::hex(0xFFFFFF));
             style.border_width = 1.0;
-            style.border_color = th_color(bindings, "theme.border", Color::hexa(0xCAD3F511));
-            style.highlight = 0.08;
-            style.fg = th_color(bindings, "theme.text", Color::hex(0xE8ECFC));
+            style.border_color = th_color(bindings, "theme.border", Color::hexa(0x2E34541C));
+            style.highlight = bindings.theme().elevation.button_highlight;
+            style.fg = th_color(bindings, "theme.text", Color::hex(0x1F2438));
             style.font_size = 12.5;
-            style.hover.bg = Some(th_color(bindings, "theme.hover", Color::hex(0x2B2F44)));
+            style.hover.bg = Some(th_color(bindings, "theme.hover", Color::hex(0xEAEAF7)));
             style.hover.border_color = Some(th_color(
                 bindings,
                 "theme.border_strong",
-                Color::hexa(0xCAD3F526),
+                Color::hexa(0x2E345434),
             ));
             style.press.scale = Some(0.96);
             WidgetKind::Button {
@@ -1426,22 +1426,25 @@ fn refresh_theme_defaults(n: &mut UiNode, bindings: &Bindings) {
         }
         WidgetKind::Button { .. } if !n.in_segmented => {
             if !n.has_explicit("bg") {
-                n.style.bg = th_color(bindings, "theme.card", Color::hex(0x272A3C));
+                n.style.bg = th_color(bindings, "theme.card", Color::hex(0xFFFFFF));
             }
             if !n.has_explicit("border_color") {
-                n.style.border_color = th_color(bindings, "theme.border", Color::hexa(0xCAD3F51A));
+                n.style.border_color = th_color(bindings, "theme.border", Color::hexa(0x2E34541C));
+            }
+            if !n.has_explicit("highlight") {
+                n.style.highlight = bindings.theme().elevation.button_highlight;
             }
             if !n.has_explicit("color") {
-                n.style.fg = th_color(bindings, "theme.text", Color::hex(0xE8ECFC));
+                n.style.fg = th_color(bindings, "theme.text", Color::hex(0x1F2438));
             }
             if !n.has_explicit("hover.bg") {
-                n.style.hover.bg = Some(th_color(bindings, "theme.hover", Color::hex(0x31354B)));
+                n.style.hover.bg = Some(th_color(bindings, "theme.hover", Color::hex(0xEAEAF7)));
             }
             if !n.has_explicit("hover.border_color") {
                 n.style.hover.border_color = Some(th_color(
                     bindings,
                     "theme.border_strong",
-                    Color::hexa(0xCAD3F533),
+                    Color::hexa(0x2E345434),
                 ));
             }
         }

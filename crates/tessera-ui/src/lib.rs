@@ -396,4 +396,57 @@ mod tests {
         assert_eq!(static_without_anim, 3);
         assert_eq!(interactive_with_anim, 1);
     }
+
+    #[test]
+    fn keyboard_tab_space_enter_slider_arrows_and_escape() {
+        let src = r#"
+            window("KbdTest") {
+                col {
+                    button("Run") {
+                        w: 100, h: 32
+                        on_click: app.run()
+                    }
+                    toggle(app.flag) {
+                        w: 160, h: 28
+                        on_change: app.set_flag(value)
+                    }
+                    slider(app.val) {
+                        w: 200, h: 40
+                        min: 0, max: 100, step: 5
+                        on_change: app.set_val(value)
+                    }
+                }
+            }
+        "#;
+        let mut rt = TessRuntime::from_source(src).unwrap();
+        let mut bindings = Bindings::new();
+        bindings.set_bool("app.flag", false);
+        bindings.set_num("app.val", 50.0);
+        rt.update(0.016, Size::new(400.0, 300.0), &bindings);
+
+        // Tab -> focuses button, Enter triggers app.run()
+        rt.on_key(Key::Tab, KeyState::Pressed, &bindings);
+        let (consumed, actions) = rt.on_key(Key::Enter, KeyState::Pressed, &bindings);
+        assert!(consumed);
+        assert_eq!(actions.len(), 1);
+        assert_eq!(actions[0].name, "app.run");
+
+        // Tab -> focuses toggle, Space toggles true
+        rt.on_key(Key::Tab, KeyState::Pressed, &bindings);
+        let (consumed, actions) = rt.on_key(Key::Space, KeyState::Pressed, &bindings);
+        assert!(consumed);
+        assert_eq!(actions[0].name, "app.set_flag");
+        assert_eq!(actions[0].arg_bool(0), Some(true));
+
+        // Tab -> focuses slider, ArrowRight increments by step (50 -> 55)
+        rt.on_key(Key::Tab, KeyState::Pressed, &bindings);
+        let (consumed, actions) = rt.on_key(Key::ArrowRight, KeyState::Pressed, &bindings);
+        assert!(consumed);
+        assert_eq!(actions[0].name, "app.set_val");
+        assert_eq!(actions[0].arg_f32(0), Some(55.0));
+
+        // Escape clears focus
+        let (consumed, _) = rt.on_key(Key::Escape, KeyState::Pressed, &bindings);
+        assert!(consumed);
+    }
 }

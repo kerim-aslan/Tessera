@@ -195,14 +195,15 @@ impl Default for Bindings {
 
 impl Bindings {
     pub fn new() -> Self {
+        let default_theme = Theme::default();
         let mut b = Self {
             values: HashMap::with_capacity(64),
-            theme: Theme::pastel_lavender(),
+            theme: default_theme,
             version: 0,
             theme_version: 0,
             change_log: VecDeque::with_capacity(64),
         };
-        b.apply_theme(Theme::pastel_lavender());
+        b.apply_theme(default_theme);
         b
     }
 
@@ -221,6 +222,18 @@ impl Bindings {
 
     pub fn theme_version(&self) -> u64 {
         self.theme_version
+    }
+
+    pub fn apply_pastel_atelier(&mut self) {
+        self.apply_theme(Theme::pastel_atelier());
+    }
+
+    pub fn apply_pastel_blossom(&mut self) {
+        self.apply_theme(Theme::pastel_blossom());
+    }
+
+    pub fn apply_pastel_matcha(&mut self) {
+        self.apply_theme(Theme::pastel_matcha());
     }
 
     pub fn apply_pastel_lavender(&mut self) {

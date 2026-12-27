@@ -1,6 +1,8 @@
 //! Single-source design token & runtime-switchable theme system for Tessera.
 //!
 //! Shared directly between `tessera-ui` (`.tess` bindings) and low-level `TesseraApp` code.
+//! Centered around Tessera's signature bright-pastel desktop design language: airy porcelain
+//! surfaces, crisp ink typography, fine hairline contours, and soft harmonious pastel accents.
 
 use tessera_anim::SpringConfig;
 use tessera_core::Color;
@@ -109,6 +111,20 @@ pub struct ElevationTokens {
     pub shadow_lg: f32,
 }
 
+impl ElevationTokens {
+    pub fn lerp(&self, other: &Self, t: f32) -> Self {
+        Self {
+            card_highlight: lerp_f32(self.card_highlight, other.card_highlight, t),
+            button_highlight: lerp_f32(self.button_highlight, other.button_highlight, t),
+            primary_highlight: lerp_f32(self.primary_highlight, other.primary_highlight, t),
+            modal_highlight: lerp_f32(self.modal_highlight, other.modal_highlight, t),
+            shadow_sm: lerp_f32(self.shadow_sm, other.shadow_sm, t),
+            shadow_md: lerp_f32(self.shadow_md, other.shadow_md, t),
+            shadow_lg: lerp_f32(self.shadow_lg, other.shadow_lg, t),
+        }
+    }
+}
+
 /// Standardized physics spring motion language for all Tessera interactions.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MotionTokens {
@@ -130,42 +146,19 @@ pub struct MotionTokens {
 
 impl Default for TypographyTokens {
     fn default() -> Self {
-        Self {
-            display: 20.0,
-            heading: 15.5,
-            title: 14.0,
-            body: 13.0,
-            caption: 12.0,
-            micro: 11.0,
-        }
+        DEFAULT_TYPOGRAPHY
     }
 }
 
 impl Default for ElevationTokens {
     fn default() -> Self {
-        Self {
-            card_highlight: 0.09,
-            button_highlight: 0.08,
-            primary_highlight: 0.22,
-            modal_highlight: 0.14,
-            shadow_sm: 10.0,
-            shadow_md: 24.0,
-            shadow_lg: 48.0,
-        }
+        DEFAULT_ELEVATION_LIGHT
     }
 }
 
 impl Default for MotionTokens {
     fn default() -> Self {
-        Self {
-            micro: SpringConfig::new(380.0, 28.0, 1.0),
-            control: SpringConfig::new(340.0, 25.0, 1.0),
-            surface: SpringConfig::new(280.0, 24.0, 1.0),
-            bouncy: SpringConfig::new(320.0, 16.0, 1.0),
-            gentle: SpringConfig::new(220.0, 25.0, 1.0),
-            hover_lift: -1.5,
-            press_scale: 0.96,
-        }
+        DEFAULT_MOTION
     }
 }
 
@@ -192,7 +185,7 @@ impl ChromeTokens {
     }
 }
 
-/// Complete design token bundle. Pastel Lavender is the canonical default theme.
+/// Complete design token bundle. Bright Pastel Atelier is the canonical default theme.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Theme {
     pub is_dark: bool,
@@ -208,8 +201,8 @@ pub struct Theme {
 const DEFAULT_RADIUS: RadiusTokens = RadiusTokens {
     sm: 6.0,
     md: 9.0,
-    lg: 14.0,
-    xl: 18.0,
+    lg: 13.0,
+    xl: 16.0,
 };
 
 const DEFAULT_SPACING: SpacingTokens = SpacingTokens {
@@ -230,23 +223,23 @@ const DEFAULT_TYPOGRAPHY: TypographyTokens = TypographyTokens {
 };
 
 const DEFAULT_ELEVATION_DARK: ElevationTokens = ElevationTokens {
-    card_highlight: 0.09,
-    button_highlight: 0.08,
-    primary_highlight: 0.22,
-    modal_highlight: 0.14,
+    card_highlight: 0.08,
+    button_highlight: 0.07,
+    primary_highlight: 0.20,
+    modal_highlight: 0.12,
     shadow_sm: 10.0,
     shadow_md: 24.0,
-    shadow_lg: 48.0,
+    shadow_lg: 44.0,
 };
 
 const DEFAULT_ELEVATION_LIGHT: ElevationTokens = ElevationTokens {
     card_highlight: 0.0,
     button_highlight: 0.0,
-    primary_highlight: 0.16,
+    primary_highlight: 0.14,
     modal_highlight: 0.0,
     shadow_sm: 8.0,
-    shadow_md: 18.0,
-    shadow_lg: 36.0,
+    shadow_md: 16.0,
+    shadow_lg: 32.0,
 };
 
 const DEFAULT_MOTION: MotionTokens = MotionTokens {
@@ -260,28 +253,163 @@ const DEFAULT_MOTION: MotionTokens = MotionTokens {
 };
 
 impl Theme {
-    /// Modern soft-slate dark theme with Catppuccin-inspired pastel lavender accents.
+    /// Signature bright pastel Atelier theme: airy lavender-porcelain canvas,
+    /// pure crisp cards, fine slate contours, and luminous pastel periwinkle accents.
+    pub fn pastel_atelier() -> Self {
+        Self {
+            is_dark: false,
+            palette: Palette {
+                bg_base: Color::hex(0xEFEFF8),
+                bg_surface: Color::hex(0xFFFFFF),
+                bg_elevated: Color::hex(0xFFFFFF),
+                bg_hover: Color::hex(0xE8EAF8),
+                bg_active: Color::hex(0xDCE0F5),
+                border_subtle: Color::hexa(0x2B325222),
+                border_strong: Color::hexa(0x2B325240),
+                accent: Color::hex(0x6D7AF2),
+                accent_hover: Color::hex(0x5B69E6),
+                accent_secondary: Color::hex(0xDF6EA9),
+                accent_mint: Color::hex(0x2FA378),
+                accent_peach: Color::hex(0xE88246),
+                accent_sky: Color::hex(0x2C9AD4),
+                on_accent: Color::hex(0xFFFFFF),
+                text_primary: Color::hex(0x1F2438),
+                text_secondary: Color::hex(0x525A78),
+                text_muted: Color::hex(0x7F87A6),
+                success: Color::hex(0x2FA378),
+                warning: Color::hex(0xE07D3E),
+                danger: Color::hex(0xDC5574),
+                danger_hover: Color::hex(0xCA4363),
+            },
+            radius: DEFAULT_RADIUS,
+            spacing: DEFAULT_SPACING,
+            typography: DEFAULT_TYPOGRAPHY,
+            elevation: DEFAULT_ELEVATION_LIGHT,
+            motion: DEFAULT_MOTION,
+            chrome: ChromeTokens {
+                titlebar_height: 48.0,
+                border_width: 1.0,
+                border_focused: Color::hexa(0x6D7AF288),
+                border_unfocused: Color::hexa(0x2E345420),
+                corner_radius: 10.0,
+                resize_grip: 6.0,
+            },
+        }
+    }
+
+    /// Bright warm Blossom Cream pastel theme: soft blush-porcelain & rose-coral accents.
+    pub fn pastel_blossom() -> Self {
+        Self {
+            is_dark: false,
+            palette: Palette {
+                bg_base: Color::hex(0xF7EEED),
+                bg_surface: Color::hex(0xFFFFFF),
+                bg_elevated: Color::hex(0xFFFFFF),
+                bg_hover: Color::hex(0xF3E2DF),
+                bg_active: Color::hex(0xEBD4D0),
+                border_subtle: Color::hexa(0x4E323B22),
+                border_strong: Color::hexa(0x4E323B3E),
+                accent: Color::hex(0xDC668A),
+                accent_hover: Color::hex(0xCC5378),
+                accent_secondary: Color::hex(0x8D74EC),
+                accent_mint: Color::hex(0x329E7A),
+                accent_peach: Color::hex(0xE5844A),
+                accent_sky: Color::hex(0x3596CF),
+                on_accent: Color::hex(0xFFFFFF),
+                text_primary: Color::hex(0x2B1E25),
+                text_secondary: Color::hex(0x69545E),
+                text_muted: Color::hex(0x96808A),
+                success: Color::hex(0x329E7A),
+                warning: Color::hex(0xDE7D41),
+                danger: Color::hex(0xD94B67),
+                danger_hover: Color::hex(0xC63B57),
+            },
+            radius: DEFAULT_RADIUS,
+            spacing: DEFAULT_SPACING,
+            typography: DEFAULT_TYPOGRAPHY,
+            elevation: DEFAULT_ELEVATION_LIGHT,
+            motion: DEFAULT_MOTION,
+            chrome: ChromeTokens {
+                titlebar_height: 48.0,
+                border_width: 1.0,
+                border_focused: Color::hexa(0xDC668A88),
+                border_unfocused: Color::hexa(0x4E323B20),
+                corner_radius: 10.0,
+                resize_grip: 6.0,
+            },
+        }
+    }
+
+    /// Bright serene Matcha Mist pastel theme: fresh sage-paper & botanical teal-mint accents.
+    pub fn pastel_matcha() -> Self {
+        Self {
+            is_dark: false,
+            palette: Palette {
+                bg_base: Color::hex(0xEBF3F0),
+                bg_surface: Color::hex(0xFFFFFF),
+                bg_elevated: Color::hex(0xFFFFFF),
+                bg_hover: Color::hex(0xDEECE7),
+                bg_active: Color::hex(0xCFE2DB),
+                border_subtle: Color::hexa(0x22423A22),
+                border_strong: Color::hexa(0x22423A3E),
+                accent: Color::hex(0x2A9A87),
+                accent_hover: Color::hex(0x218776),
+                accent_secondary: Color::hex(0x4EA162),
+                accent_mint: Color::hex(0x389D6D),
+                accent_peach: Color::hex(0xE38A47),
+                accent_sky: Color::hex(0x2F95C8),
+                on_accent: Color::hex(0xFFFFFF),
+                text_primary: Color::hex(0x1B2B28),
+                text_secondary: Color::hex(0x4C645E),
+                text_muted: Color::hex(0x7B948D),
+                success: Color::hex(0x389D6D),
+                warning: Color::hex(0xDC813D),
+                danger: Color::hex(0xDA536E),
+                danger_hover: Color::hex(0xC8415C),
+            },
+            radius: DEFAULT_RADIUS,
+            spacing: DEFAULT_SPACING,
+            typography: DEFAULT_TYPOGRAPHY,
+            elevation: DEFAULT_ELEVATION_LIGHT,
+            motion: DEFAULT_MOTION,
+            chrome: ChromeTokens {
+                titlebar_height: 48.0,
+                border_width: 1.0,
+                border_focused: Color::hexa(0x2A9A8788),
+                border_unfocused: Color::hexa(0x22423A20),
+                corner_radius: 10.0,
+                resize_grip: 6.0,
+            },
+        }
+    }
+
+    /// Clean soft daylight pastel theme (sky-lavender bright variant).
+    pub fn pastel_light() -> Self {
+        Self::pastel_atelier()
+    }
+
+    /// Soft twilight dark pastel lavender theme (for low-light sessions without harsh neon glare).
     pub fn pastel_lavender() -> Self {
         Self {
             is_dark: true,
             palette: Palette {
-                bg_base: Color::hex(0x11121A),
-                bg_surface: Color::hex(0x181A25),
-                bg_elevated: Color::hex(0x222536),
-                bg_hover: Color::hex(0x2B2F44),
-                bg_active: Color::hex(0x353A54),
-                border_subtle: Color::hexa(0xCAD3F511),
-                border_strong: Color::hexa(0xCAD3F526),
+                bg_base: Color::hex(0x141621),
+                bg_surface: Color::hex(0x1B1E2C),
+                bg_elevated: Color::hex(0x25283B),
+                bg_hover: Color::hex(0x2E3249),
+                bg_active: Color::hex(0x383D58),
+                border_subtle: Color::hexa(0xCAD3F514),
+                border_strong: Color::hexa(0xCAD3F52A),
                 accent: Color::hex(0xB4BEFE),
                 accent_hover: Color::hex(0xC6CEFF),
                 accent_secondary: Color::hex(0xF5C2E7),
                 accent_mint: Color::hex(0xA6E3A1),
                 accent_peach: Color::hex(0xFAB387),
                 accent_sky: Color::hex(0x89DCEB),
-                on_accent: Color::hex(0x181A26),
+                on_accent: Color::hex(0x161824),
                 text_primary: Color::hex(0xE8ECFC),
                 text_secondary: Color::hex(0xA6ADC8),
-                text_muted: Color::hex(0x6C7393),
+                text_muted: Color::hex(0x707798),
                 success: Color::hex(0xA6E3A1),
                 warning: Color::hex(0xFAB387),
                 danger: Color::hex(0xF38BA8),
@@ -289,6 +417,9 @@ impl Theme {
             },
             radius: DEFAULT_RADIUS,
             spacing: DEFAULT_SPACING,
+            typography: DEFAULT_TYPOGRAPHY,
+            elevation: DEFAULT_ELEVATION_DARK,
+            motion: DEFAULT_MOTION,
             chrome: ChromeTokens {
                 titlebar_height: 48.0,
                 border_width: 1.0,
@@ -305,13 +436,13 @@ impl Theme {
         Self {
             is_dark: true,
             palette: Palette {
-                bg_base: Color::hex(0x14121C),
-                bg_surface: Color::hex(0x1B1928),
-                bg_elevated: Color::hex(0x262338),
-                bg_hover: Color::hex(0x312D48),
-                bg_active: Color::hex(0x3D3859),
-                border_subtle: Color::hexa(0xE0DEF412),
-                border_strong: Color::hexa(0xE0DEF428),
+                bg_base: Color::hex(0x16141F),
+                bg_surface: Color::hex(0x1E1B2B),
+                bg_elevated: Color::hex(0x28243A),
+                bg_hover: Color::hex(0x332E4A),
+                bg_active: Color::hex(0x3F395B),
+                border_subtle: Color::hexa(0xE0DEF414),
+                border_strong: Color::hexa(0xE0DEF42A),
                 accent: Color::hex(0xEBBCBA),
                 accent_hover: Color::hex(0xF3CDCB),
                 accent_secondary: Color::hex(0xC4A7E7),
@@ -321,7 +452,7 @@ impl Theme {
                 on_accent: Color::hex(0x1E1722),
                 text_primary: Color::hex(0xECEAF8),
                 text_secondary: Color::hex(0xA8A3BE),
-                text_muted: Color::hex(0x726C8C),
+                text_muted: Color::hex(0x767090),
                 success: Color::hex(0x9CCFD8),
                 warning: Color::hex(0xF6C177),
                 danger: Color::hex(0xEB6F92),
@@ -329,6 +460,9 @@ impl Theme {
             },
             radius: DEFAULT_RADIUS,
             spacing: DEFAULT_SPACING,
+            typography: DEFAULT_TYPOGRAPHY,
+            elevation: DEFAULT_ELEVATION_DARK,
+            motion: DEFAULT_MOTION,
             chrome: ChromeTokens {
                 titlebar_height: 48.0,
                 border_width: 1.0,
@@ -345,13 +479,13 @@ impl Theme {
         Self {
             is_dark: true,
             palette: Palette {
-                bg_base: Color::hex(0x0F1615),
-                bg_surface: Color::hex(0x16201E),
-                bg_elevated: Color::hex(0x1F2D2A),
-                bg_hover: Color::hex(0x283A36),
-                bg_active: Color::hex(0x324843),
-                border_subtle: Color::hexa(0xB8EDE312),
-                border_strong: Color::hexa(0xB8EDE328),
+                bg_base: Color::hex(0x101817),
+                bg_surface: Color::hex(0x172220),
+                bg_elevated: Color::hex(0x202F2C),
+                bg_hover: Color::hex(0x2A3C38),
+                bg_active: Color::hex(0x344A45),
+                border_subtle: Color::hexa(0xB8EDE314),
+                border_strong: Color::hexa(0xB8EDE32A),
                 accent: Color::hex(0x94E2D5),
                 accent_hover: Color::hex(0xACECE1),
                 accent_secondary: Color::hex(0xA6E3A1),
@@ -361,7 +495,7 @@ impl Theme {
                 on_accent: Color::hex(0x0E1A18),
                 text_primary: Color::hex(0xE6F4F1),
                 text_secondary: Color::hex(0x9CB8B2),
-                text_muted: Color::hex(0x65827C),
+                text_muted: Color::hex(0x698780),
                 success: Color::hex(0xA6E3A1),
                 warning: Color::hex(0xF9E2AF),
                 danger: Color::hex(0xF38BA8),
@@ -369,6 +503,9 @@ impl Theme {
             },
             radius: DEFAULT_RADIUS,
             spacing: DEFAULT_SPACING,
+            typography: DEFAULT_TYPOGRAPHY,
+            elevation: DEFAULT_ELEVATION_DARK,
+            motion: DEFAULT_MOTION,
             chrome: ChromeTokens {
                 titlebar_height: 48.0,
                 border_width: 1.0,
@@ -380,65 +517,25 @@ impl Theme {
         }
     }
 
-    /// Clean soft daylight pastel theme.
-    pub fn pastel_light() -> Self {
-        Self {
-            is_dark: false,
-            palette: Palette {
-                bg_base: Color::hex(0xEDEEF5),
-                bg_surface: Color::hex(0xF7F8FC),
-                bg_elevated: Color::hex(0xFFFFFF),
-                bg_hover: Color::hex(0xE6E9F4),
-                bg_active: Color::hex(0xDCE0F0),
-                border_subtle: Color::hexa(0x3B42611C),
-                border_strong: Color::hexa(0x3B426136),
-                accent: Color::hex(0x7C8CFF),
-                accent_hover: Color::hex(0x697BF5),
-                accent_secondary: Color::hex(0xEA76CB),
-                accent_mint: Color::hex(0x40A02B),
-                accent_peach: Color::hex(0xFE640B),
-                accent_sky: Color::hex(0x04A5E5),
-                on_accent: Color::hex(0xFFFFFF),
-                text_primary: Color::hex(0x2B2F42),
-                text_secondary: Color::hex(0x5E647F),
-                text_muted: Color::hex(0x8B92AD),
-                success: Color::hex(0x40A02B),
-                warning: Color::hex(0xFE640B),
-                danger: Color::hex(0xE64553),
-                danger_hover: Color::hex(0xD63645),
-            },
-            radius: DEFAULT_RADIUS,
-            spacing: DEFAULT_SPACING,
-            chrome: ChromeTokens {
-                titlebar_height: 48.0,
-                border_width: 1.0,
-                border_focused: Color::hexa(0x7C8CFF80),
-                border_unfocused: Color::hexa(0x3B42611C),
-                corner_radius: 10.0,
-                resize_grip: 6.0,
-            },
-        }
-    }
-
-    /// Generates a complete harmonious pastel theme from a single seed color.
+    /// Generates a complete harmonious bright or dark pastel theme from a single seed color.
     pub fn from_seed_pastel(seed: Color, is_dark: bool) -> Self {
         let (h, _, _) = rgb_to_hsl(seed.r, seed.g, seed.b);
         let accent = if is_dark {
             hsl_to_color(h, 0.72, 0.78)
         } else {
-            hsl_to_color(h, 0.68, 0.56)
+            hsl_to_color(h, 0.66, 0.54)
         };
         let accent_hover = if is_dark {
             hsl_to_color(h, 0.78, 0.85)
         } else {
-            hsl_to_color(h, 0.72, 0.50)
+            hsl_to_color(h, 0.70, 0.48)
         };
         let accent_secondary =
-            hsl_to_color((h + 42.0) % 360.0, 0.65, if is_dark { 0.80 } else { 0.58 });
-        let accent_mint = hsl_to_color(142.0, 0.52, if is_dark { 0.76 } else { 0.44 });
-        let accent_peach = hsl_to_color(24.0, 0.82, if is_dark { 0.75 } else { 0.52 });
-        let accent_sky = hsl_to_color(192.0, 0.68, if is_dark { 0.74 } else { 0.46 });
-        let danger = hsl_to_color(348.0, 0.76, if is_dark { 0.74 } else { 0.55 });
+            hsl_to_color((h + 46.0) % 360.0, 0.62, if is_dark { 0.80 } else { 0.58 });
+        let accent_mint = hsl_to_color(154.0, 0.54, if is_dark { 0.76 } else { 0.41 });
+        let accent_peach = hsl_to_color(24.0, 0.78, if is_dark { 0.75 } else { 0.56 });
+        let accent_sky = hsl_to_color(200.0, 0.68, if is_dark { 0.74 } else { 0.48 });
+        let danger = hsl_to_color(346.0, 0.68, if is_dark { 0.74 } else { 0.56 });
 
         let palette = if is_dark {
             Palette {
@@ -458,7 +555,7 @@ impl Theme {
                 on_accent: hsl_to_color(h, 0.24, 0.11),
                 text_primary: hsl_to_color(h, 0.25, 0.94),
                 text_secondary: hsl_to_color(h, 0.18, 0.72),
-                text_muted: hsl_to_color(h, 0.15, 0.50),
+                text_muted: hsl_to_color(h, 0.15, 0.52),
                 success: accent_mint,
                 warning: accent_peach,
                 danger,
@@ -466,13 +563,13 @@ impl Theme {
             }
         } else {
             Palette {
-                bg_base: hsl_to_color(h, 0.20, 0.95),
-                bg_surface: hsl_to_color(h, 0.22, 0.98),
+                bg_base: hsl_to_color(h, 0.30, 0.96),
+                bg_surface: hsl_to_color(h, 0.28, 0.985),
                 bg_elevated: Color::WHITE,
-                bg_hover: hsl_to_color(h, 0.22, 0.92),
-                bg_active: hsl_to_color(h, 0.24, 0.88),
-                border_subtle: hsl_to_color(h, 0.22, 0.30).with_alpha(0.12),
-                border_strong: hsl_to_color(h, 0.22, 0.30).with_alpha(0.22),
+                bg_hover: hsl_to_color(h, 0.28, 0.925),
+                bg_active: hsl_to_color(h, 0.30, 0.885),
+                border_subtle: hsl_to_color(h, 0.24, 0.26).with_alpha(0.11),
+                border_strong: hsl_to_color(h, 0.24, 0.26).with_alpha(0.21),
                 accent,
                 accent_hover,
                 accent_secondary,
@@ -480,9 +577,9 @@ impl Theme {
                 accent_peach,
                 accent_sky,
                 on_accent: Color::WHITE,
-                text_primary: hsl_to_color(h, 0.22, 0.20),
-                text_secondary: hsl_to_color(h, 0.16, 0.42),
-                text_muted: hsl_to_color(h, 0.14, 0.60),
+                text_primary: hsl_to_color(h, 0.24, 0.18),
+                text_secondary: hsl_to_color(h, 0.18, 0.39),
+                text_muted: hsl_to_color(h, 0.16, 0.56),
                 success: accent_mint,
                 warning: accent_peach,
                 danger,
@@ -495,6 +592,13 @@ impl Theme {
             palette,
             radius: DEFAULT_RADIUS,
             spacing: DEFAULT_SPACING,
+            typography: DEFAULT_TYPOGRAPHY,
+            elevation: if is_dark {
+                DEFAULT_ELEVATION_DARK
+            } else {
+                DEFAULT_ELEVATION_LIGHT
+            },
+            motion: DEFAULT_MOTION,
             chrome: ChromeTokens {
                 titlebar_height: 48.0,
                 border_width: 1.0,
@@ -535,6 +639,9 @@ impl Theme {
             },
             radius: DEFAULT_RADIUS,
             spacing: DEFAULT_SPACING,
+            typography: DEFAULT_TYPOGRAPHY,
+            elevation: DEFAULT_ELEVATION_DARK,
+            motion: DEFAULT_MOTION,
             chrome: ChromeTokens {
                 titlebar_height: 40.0,
                 border_width: 1.5,
@@ -575,6 +682,9 @@ impl Theme {
             },
             radius: DEFAULT_RADIUS,
             spacing: DEFAULT_SPACING,
+            typography: DEFAULT_TYPOGRAPHY,
+            elevation: DEFAULT_ELEVATION_LIGHT,
+            motion: DEFAULT_MOTION,
             chrome: ChromeTokens {
                 titlebar_height: 40.0,
                 border_width: 1.5,
@@ -615,6 +725,9 @@ impl Theme {
             },
             radius: DEFAULT_RADIUS,
             spacing: DEFAULT_SPACING,
+            typography: DEFAULT_TYPOGRAPHY,
+            elevation: DEFAULT_ELEVATION_DARK,
+            motion: DEFAULT_MOTION,
             chrome: ChromeTokens {
                 titlebar_height: 40.0,
                 border_width: 1.5,
@@ -627,14 +740,30 @@ impl Theme {
     }
 
     /// Exports all `.tess` `theme.*` color tokens from this single `Theme` source of truth.
-    pub fn to_tess_tokens(&self) -> [(&'static str, Color); 25] {
+    pub fn to_tess_tokens(&self) -> [(&'static str, Color); 30] {
         let p = &self.palette;
-        let surface_mid = p.bg_surface.lerp(p.bg_elevated, 0.45);
+        let surface_mid = if self.is_dark {
+            p.bg_surface.lerp(p.bg_elevated, 0.45)
+        } else {
+            p.bg_base.lerp(p.bg_surface, 0.55)
+        };
+        let surface_alt = if self.is_dark {
+            p.bg_base.lerp(p.bg_surface, 0.6)
+        } else {
+            p.bg_base.lerp(p.bg_hover, 0.35)
+        };
+        let code_bg = if self.is_dark {
+            p.bg_base.lerp(Color::BLACK, 0.22)
+        } else {
+            p.bg_base.lerp(p.bg_surface, 0.42)
+        };
         [
             ("theme.void", p.bg_base),
             ("theme.base", p.bg_base),
             ("theme.panel", p.bg_surface),
             ("theme.surface", surface_mid),
+            ("theme.surface_alt", surface_alt),
+            ("theme.code_bg", code_bg),
             ("theme.card", p.bg_elevated),
             ("theme.hover", p.bg_hover),
             ("theme.active", p.bg_active),
@@ -645,14 +774,26 @@ impl Theme {
             ("theme.text_muted", p.text_muted),
             ("theme.primary", p.accent),
             ("theme.primary_hover", p.accent_hover),
-            ("theme.primary_dim", p.accent.with_alpha(0.14)),
-            ("theme.primary_border", p.accent.with_alpha(0.54)),
+            (
+                "theme.primary_dim",
+                p.accent.with_alpha(if self.is_dark { 0.15 } else { 0.12 }),
+            ),
+            (
+                "theme.primary_border",
+                p.accent.with_alpha(if self.is_dark { 0.52 } else { 0.42 }),
+            ),
+            (
+                "theme.focus",
+                p.accent.with_alpha(if self.is_dark { 0.58 } else { 0.46 }),
+            ),
             ("theme.accent", p.accent_secondary),
             ("theme.accent_mint", p.accent_mint),
             ("theme.accent_peach", p.accent_peach),
             ("theme.accent_sky", p.accent_sky),
             ("theme.on_primary", p.on_accent),
             ("theme.ok", p.success),
+            ("theme.warn", p.warning),
+            ("theme.info", p.accent_sky),
             ("theme.danger", p.danger),
             ("theme.danger_hover", p.danger_hover),
             ("theme.transparent", Color::TRANSPARENT),
@@ -667,6 +808,9 @@ impl Theme {
             palette: self.palette.lerp(&other.palette, t),
             radius: self.radius.lerp(&other.radius, t),
             spacing: self.spacing,
+            typography: self.typography,
+            elevation: self.elevation.lerp(&other.elevation, t),
+            motion: self.motion,
             chrome: self.chrome.lerp(&other.chrome, t),
         }
     }
@@ -674,7 +818,7 @@ impl Theme {
 
 impl Default for Theme {
     fn default() -> Self {
-        Self::pastel_lavender()
+        Self::pastel_atelier()
     }
 }
 
@@ -720,4 +864,62 @@ fn hsl_to_color(h: f32, s: f32, l: f32) -> Color {
         _ => (c, 0.0, x),
     };
     Color::rgb(r + m, g + m, b + m)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn relative_luminance(c: Color) -> f32 {
+        let lin = c.to_linear_array();
+        0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+    }
+
+    fn contrast_ratio(a: Color, b: Color) -> f32 {
+        let l1 = relative_luminance(a);
+        let l2 = relative_luminance(b);
+        let (hi, lo) = if l1 > l2 { (l1, l2) } else { (l2, l1) };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    #[test]
+    fn default_theme_is_bright_pastel_with_strong_readability() {
+        let t = Theme::default();
+        assert!(!t.is_dark);
+        let text_on_card = contrast_ratio(t.palette.text_primary, t.palette.bg_elevated);
+        let text_on_base = contrast_ratio(t.palette.text_primary, t.palette.bg_base);
+        let soft_on_card = contrast_ratio(t.palette.text_secondary, t.palette.bg_elevated);
+        assert!(text_on_card >= 10.0, "text_on_card={text_on_card}");
+        assert!(text_on_base >= 9.0, "text_on_base={text_on_base}");
+        assert!(soft_on_card >= 5.0, "soft_on_card={soft_on_card}");
+    }
+
+    #[test]
+    fn all_pastel_presets_meet_contrast_and_export_tokens() {
+        let themes = [
+            Theme::pastel_atelier(),
+            Theme::pastel_blossom(),
+            Theme::pastel_matcha(),
+            Theme::pastel_lavender(),
+            Theme::pastel_rose(),
+            Theme::pastel_mint(),
+            Theme::from_seed_pastel(Color::hex(0x6FA8FF), false),
+            Theme::from_seed_pastel(Color::hex(0xFAB387), true),
+        ];
+        for t in themes {
+            let cr = contrast_ratio(t.palette.text_primary, t.palette.bg_surface);
+            assert!(cr >= 8.0, "Low primary contrast {cr:.2} for is_dark={}", t.is_dark);
+            let tokens = t.to_tess_tokens();
+            assert_eq!(tokens.len(), 30);
+        }
+    }
+
+    #[test]
+    fn theme_lerp_interpolates_smoothly() {
+        let a = Theme::pastel_atelier();
+        let b = Theme::pastel_lavender();
+        let mid = a.lerp(&b, 0.5);
+        assert!((mid.elevation.card_highlight - 0.04).abs() < 0.001);
+        assert!(mid.is_dark);
+    }
 }

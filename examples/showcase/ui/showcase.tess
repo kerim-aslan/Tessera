@@ -63,42 +63,42 @@ window("Tessera Showcase") {
 
         spacer()
 
-        // 5 Pastel Tema Seçici
+        // 5 Pastel Tema Seçici (Parlak Pastel Ailesi + Soft Dark Seçeneği)
         row {
             h: 32, bg: theme.void, border: (1, theme.border), radius: 16, padding: (6, 4), gap: 5, align: center
-            swatch(#B4BEFE) {
+            swatch(#6D7AF2) {
                 w: 18, h: 18, radius: 9
                 active: app.theme_id == 0
                 active_style { border_color: theme.text, border_width: 2 }
-                tooltip: "Pastel Lavender"
+                tooltip: "Pastel Atelier (Parlak)"
                 on_click: app.set_theme(0)
             }
-            swatch(#EBBCBA) {
+            swatch(#DC668A) {
                 w: 18, h: 18, radius: 9
                 active: app.theme_id == 1
                 active_style { border_color: theme.text, border_width: 2 }
-                tooltip: "Rosé Dawn"
+                tooltip: "Blossom Cream (Parlak)"
                 on_click: app.set_theme(1)
             }
-            swatch(#94E2D5) {
+            swatch(#2A9A87) {
                 w: 18, h: 18, radius: 9
                 active: app.theme_id == 2
                 active_style { border_color: theme.text, border_width: 2 }
-                tooltip: "Pastel Mint"
+                tooltip: "Matcha Mist (Parlak)"
                 on_click: app.set_theme(2)
             }
-            swatch(#FAB387) {
+            swatch(#6FA8FF) {
                 w: 18, h: 18, radius: 9
                 active: app.theme_id == 3
                 active_style { border_color: theme.text, border_width: 2 }
-                tooltip: "Amber Seed (Tek Renkten Üretilen)"
+                tooltip: "Sky Seed (Tek Renkten)"
                 on_click: app.set_theme(3)
             }
-            swatch(#F2F3F9) {
+            swatch(#25283B) {
                 w: 18, h: 18, radius: 9
                 active: app.theme_id == 4
                 active_style { border_color: theme.primary, border_width: 2 }
-                tooltip: "Pastel Light"
+                tooltip: "Velvet Dusk (Pastel Koyu)"
                 on_click: app.set_theme(4)
             }
         }
@@ -406,7 +406,7 @@ window("Tessera Showcase") {
                             surface {
                                 h: 136, radius: 11, border: (1, theme.border_strong)
                                 shader("pastel_silk") {
-                                    intensity: 1.0
+                                    intensity: app.shader_light
                                     color: theme.primary
                                     color2: theme.accent
                                 }
