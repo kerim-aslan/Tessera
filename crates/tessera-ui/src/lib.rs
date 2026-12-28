@@ -968,4 +968,42 @@ mod tests {
         let moving = rt.update(0.016, Size::new(500.0, 400.0), &b);
         assert!(moving, "toolbar switching active tool should animate spring indicator");
     }
+
+    #[test]
+    fn layer_list_swap_animates_with_springs_and_settles() {
+        let src = r#"
+            window("LayerAnimTest") {
+                layer_list(app.sel) {
+                    id: "layers"
+                    w: 280, h: 200
+                    items: app.layers
+                }
+            }
+        "#;
+        let mut rt = TessRuntime::from_source(src).unwrap();
+        let mut b = Bindings::new();
+        let mk = |id: &str, name: &str| {
+            let mut m = std::collections::HashMap::new();
+            m.insert("id".into(), UiValue::String(id.into()));
+            m.insert("name".into(), UiValue::String(name.into()));
+            m
+        };
+        b.set_str("app.sel", "l1");
+        b.set_list("app.layers", vec![mk("l1", "Katman 1"), mk("l2", "Katman 2")]);
+        for _ in 0..10 {
+            rt.update(0.016, Size::new(320.0, 240.0), &b);
+        }
+        assert!(!rt.update(0.016, Size::new(320.0, 240.0), &b));
+
+        // Swap layer order -> spring animation must start immediately
+        b.set_list("app.layers", vec![mk("l2", "Katman 2"), mk("l1", "Katman 1")]);
+        let moving = rt.update(0.016, Size::new(320.0, 240.0), &b);
+        assert!(moving, "swapping layers should trigger spring reorder animation");
+
+        // Settle cleanly back to 0 idle redraws
+        for _ in 0..90 {
+            rt.update(0.016, Size::new(320.0, 240.0), &b);
+        }
+        assert!(!rt.update(0.016, Size::new(320.0, 240.0), &b));
+    }
 }

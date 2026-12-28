@@ -4233,6 +4233,22 @@ impl TessRuntime {
                     let on = *selected;
                     moving |= drive_bool_spring(&mut n.control_anim, &n.style.motion, on, dt);
                 }
+                WidgetKind::LayerList { items, .. } => {
+                    if let ControlAnim::LayerOrder { y_springs } = &mut n.control_anim {
+                        let cfg = SpringConfig::new(320.0, 24.0, 1.0);
+                        for (idx, item) in items.iter().enumerate() {
+                            let target_y = idx as f32 * LAYER_ROW_H;
+                            let sp = y_springs
+                                .entry(item.id.clone())
+                                .or_insert_with(|| Spring::new(target_y, cfg));
+                            sp.set_target(target_y);
+                            moving |= sp.step(dt);
+                        }
+                        if y_springs.len() > items.len() {
+                            y_springs.retain(|k, _| items.iter().any(|it| &it.id == k));
+                        }
+                    }
+                }
                 WidgetKind::Custom { widget, .. } => {
                     moving |= widget.tick(dt);
                 }
@@ -6290,11 +6306,16 @@ impl TessRuntime {
                 items,
                 scroll_y,
             } => {
+                let row_springs = match &node.control_anim {
+                    ControlAnim::LayerOrder { y_springs } => Some(y_springs),
+                    _ => None,
+                };
                 draw_layer_list(
                     painter,
                     rect,
                     selected,
                     items,
+                    row_springs,
                     *scroll_y,
                     self.cursor,
                     &self.active_theme,

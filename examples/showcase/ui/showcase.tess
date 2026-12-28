@@ -724,6 +724,11 @@ window("Tessera Showcase") {
                                 items: app.crumbs
                                 on_select: app.toast("info", value)
                             }
+                            button(app.tab_motion_btn) {
+                                w: 102, h: 28, padding: (0, 0), radius: 7, size: 11.2
+                                tooltip: "Sekme ve araç göstergesini Kapsül / Çizgi arasında değiştir"
+                                on_click: app.toggle_tab_motion()
+                            }
                             button("Komut Paleti") {
                                 w: 126, h: 28, radius: 7, size: 11.5, icon: "command"
                                 on_click: app.open_cmd()

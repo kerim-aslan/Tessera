@@ -2,6 +2,9 @@
 //! `color_picker` (HSV + swatches), `scrub`/`vec2`/`vec3`, `layer_list`,
 //! `property_grid`, `timeline` (keyframes + curve preview), `toolbar`, and `console`.
 
+use std::collections::HashMap;
+
+use tessera_anim::Spring;
 use tessera_core::{Border, Color, Gradient, Point, Rect, Shadow};
 use tessera_render::{FontKind, Painter};
 use tessera_theme::Theme;
@@ -487,13 +490,15 @@ pub fn layer_list_hit_test(
     Some(LayerHit::Select(item.id.clone()))
 }
 
-/// Renders a drawing/scene `LayerList` with color swatch, visibility eye, lock, opacity & reorder buttons.
+/// Renders a drawing/scene `LayerList` with color swatch, visibility eye, lock, opacity, reorder buttons,
+/// and smooth spring-physics swap animation when layers change order.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_layer_list(
     painter: &mut Painter<'_>,
     rect: Rect,
     selected: &str,
     items: &[LayerItem],
+    row_springs: Option<&HashMap<String, Spring>>,
     scroll_y: f32,
     cursor: Point,
     theme: &Theme,
@@ -501,17 +506,53 @@ pub fn draw_layer_list(
 ) {
     let p = &theme.palette;
     painter.push_clip(rect);
-    let mut y = rect.y + 4.0 - scroll_y;
-    for item in items {
-        if y + LAYER_ROW_H >= rect.y - 2.0 && y <= rect.bottom() + 2.0 {
+
+    // Build draw order: settled/background rows first, actively-gliding & selected rows last on top!
+    let mut order: Vec<(usize, f32, bool)> = items
+        .iter()
+        .enumerate()
+        .map(|(idx, item)| {
+            let target_y = idx as f32 * LAYER_ROW_H;
+            let (vis_y, is_moving) = row_springs
+                .and_then(|m| m.get(&item.id))
+                .map(|sp| (sp.value, (sp.value - target_y).abs() > 0.6))
+                .unwrap_or((target_y, false));
+            (idx, vis_y, is_moving)
+        })
+        .collect();
+    order.sort_by_key(|&(idx, _, is_moving)| {
+        let is_sel = items[idx].id == selected;
+        (is_moving as u8) * 2 + (is_sel as u8)
+    });
+
+    for (idx, vis_y, is_moving) in order {
+        let item = &items[idx];
+        let y = rect.y + 4.0 - scroll_y + vis_y;
+        if y + LAYER_ROW_H >= rect.y - 4.0 && y <= rect.bottom() + 4.0 {
             let row = Rect::new(rect.x + 4.0, y, (rect.width - 8.0).max(40.0), LAYER_ROW_H - 4.0);
             let is_sel = item.id == selected;
             let is_hov = row.contains(cursor);
+            if is_moving {
+                painter.shadow(
+                    row,
+                    8.0,
+                    Shadow::elevation(
+                        12.0,
+                        3.0,
+                        Color::BLACK.with_alpha((if theme.is_dark { 0.34 } else { 0.12 }) * alpha),
+                    ),
+                );
+            }
             if is_sel {
+                let sel_bg = if is_moving {
+                    p.bg_elevated.lerp(p.accent, if theme.is_dark { 0.22 } else { 0.16 })
+                } else {
+                    p.accent.with_alpha(if theme.is_dark { 0.16 } else { 0.12 })
+                };
                 painter
                     .quad(row)
-                    .fill(p.accent.with_alpha((if theme.is_dark { 0.16 } else { 0.12 }) * alpha))
-                    .border(1.0, p.accent.with_alpha(0.35 * alpha))
+                    .fill(sel_bg.mul_alpha(alpha))
+                    .border(1.0, p.accent.with_alpha((if is_moving { 0.55 } else { 0.35 }) * alpha))
                     .radius(8.0)
                     .draw();
             } else if is_hov {
@@ -587,7 +628,6 @@ pub fn draw_layer_list(
                 p.text_muted.mul_alpha(0.8 * alpha),
             );
         }
-        y += LAYER_ROW_H;
     }
     painter.pop_clip();
 }

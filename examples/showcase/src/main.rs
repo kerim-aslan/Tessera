@@ -1336,6 +1336,7 @@ impl ShowcaseApp {
         cmd_open: bool,
         show_toast: bool,
         acc1_open: bool,
+        tab_underline: bool,
         win_border_w: Option<f32>,
         focus_tabs: usize,
     ) {
@@ -1350,6 +1351,7 @@ impl ShowcaseApp {
         self.select_open_preview = select_open;
         self.ctx_open = ctx_open;
         self.cmd_open = cmd_open;
+        self.tab_underline = tab_underline;
         if acc1_open {
             self.acc_open[1] = true;
         }
@@ -1575,6 +1577,7 @@ fn main() {
         let cmd_open = args.iter().any(|a| a == "--cmd-open");
         let show_toast = args.iter().any(|a| a == "--toast");
         let acc1_open = args.iter().any(|a| a == "--acc1-open");
+        let tab_underline = args.iter().any(|a| a == "--underline");
         let win_border_w = args
             .iter()
             .position(|a| a == "--border-w")
@@ -1594,6 +1597,7 @@ fn main() {
             cmd_open,
             show_toast,
             acc1_open,
+            tab_underline,
             win_border_w,
             focus_tabs,
         );

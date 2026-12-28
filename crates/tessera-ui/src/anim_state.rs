@@ -4,6 +4,8 @@
 //! Visual transitions (`VisualAnim`) and widget-specific springs (`ControlAnim`) are allocated
 //! on demand only for nodes that actually animate.
 
+use std::collections::HashMap;
+
 use tessera_anim::{Spring, SpringConfig};
 use tessera_core::Color;
 
@@ -145,6 +147,10 @@ pub enum ControlAnim {
         progress: Spring,
         init: bool,
     },
+    /// Per-row spring Y positions keyed by item ID for smooth drag/swap reordering (`layer_list`).
+    LayerOrder {
+        y_springs: HashMap<String, Spring>,
+    },
 }
 
 impl ControlAnim {
@@ -189,6 +195,12 @@ impl ControlAnim {
         Self::Overlay {
             progress: Spring::new(0.0, SpringConfig::new(340.0, 26.0, 1.0)),
             init: false,
+        }
+    }
+
+    pub fn layer_order() -> Self {
+        Self::LayerOrder {
+            y_springs: HashMap::new(),
         }
     }
 

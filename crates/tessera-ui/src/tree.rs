@@ -967,6 +967,7 @@ impl UiTree {
             WidgetKind::Segmented | WidgetKind::Tabs { .. } | WidgetKind::Toolbar { .. } => {
                 ControlAnim::segmented()
             }
+            WidgetKind::LayerList { .. } => ControlAnim::layer_order(),
             WidgetKind::Scroll => ControlAnim::scroll(),
             WidgetKind::Select { .. }
             | WidgetKind::Popover { .. }
