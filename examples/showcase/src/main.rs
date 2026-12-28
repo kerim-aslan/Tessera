@@ -1559,6 +1559,8 @@ impl TesseraApp for ShowcaseApp {
 }
 
 fn main() {
+    let prof = std::env::var_os("TESSERA_PROFILE").is_some();
+    let t_main = std::time::Instant::now();
     let args: Vec<String> = std::env::args().collect();
     if let Some(pos) = args.iter().position(|a| a == "--snapshot") {
         let out_path = args
@@ -1591,7 +1593,9 @@ fn main() {
             .and_then(|i| args.get(i + 1))
             .and_then(|s| s.parse::<f32>().ok());
 
-        ShowcaseApp::new().render_headless_snapshot(
+        let app = ShowcaseApp::new();
+        let t_app = t_main.elapsed();
+        app.render_headless_snapshot(
             &out_path,
             width,
             height,
@@ -1608,7 +1612,22 @@ fn main() {
             win_border_w,
             focus_tabs,
         );
+        if prof {
+            eprintln!(
+                "[tessera-prof] showcase: app_new={:.0}ms total_in_main={:.0}ms",
+                t_app.as_secs_f64() * 1000.0,
+                t_main.elapsed().as_secs_f64() * 1000.0
+            );
+        }
         return;
+    }
+
+    let app = ShowcaseApp::new();
+    if prof {
+        eprintln!(
+            "[tessera-prof] showcase: app_new={:.0}ms",
+            t_main.elapsed().as_secs_f64() * 1000.0
+        );
     }
 
     let config = WindowConfig::new("Tessera — Component & Animation Studio")
@@ -1619,5 +1638,5 @@ fn main() {
         .with_native_border(NativeBorder::Hidden)
         .with_dark_mode(false);
 
-    tessera::run(config, ShowcaseApp::new());
+    tessera::run(config, app);
 }

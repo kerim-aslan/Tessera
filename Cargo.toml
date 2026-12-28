@@ -46,6 +46,12 @@ tessera-render = { path = "crates/tessera-render" }
 tessera-ui = { path = "crates/tessera-ui" }
 tessera = { path = "crates/tessera" }
 
+# Strip debuginfo from heavy external dependencies (wgpu/naga/windows/fontdue) so debug binaries
+# shrink from ~150 MB to ~15 MB (dramatically faster linking, OS loading, and antivirus scanning)
+# while keeping full debug symbols for all Tessera workspace crates.
+[profile.dev.package."*"]
+debug = false
+
 # Optimize heavy GPU/font dependencies even in `cargo run` debug builds so startup & shaders
 # stay near release speed while keeping workspace incremental rebuilds fast.
 [profile.dev.package.fontdue]

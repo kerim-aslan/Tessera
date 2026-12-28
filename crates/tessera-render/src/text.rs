@@ -92,7 +92,11 @@ impl FontAtlas {
 
     /// Allows applications to register custom TTF/OTF font bytes at runtime.
     pub fn load_font_bytes(&mut self, kind: FontKind, bytes: &[u8]) -> Result<(), String> {
-        let font = Font::from_bytes(bytes, FontSettings::default()).map_err(|e| e.to_string())?;
+        let settings = FontSettings {
+            load_substitutions: false,
+            ..FontSettings::default()
+        };
+        let font = Font::from_bytes(bytes, settings).map_err(|e| e.to_string())?;
         match kind {
             FontKind::Regular => self.regular = Some(font),
             FontKind::Bold => self.bold = Some(font),
@@ -279,10 +283,14 @@ impl TextMeasurer for FontAtlas {
 }
 
 fn load_system_font(file: &str) -> Option<Font> {
+    let settings = FontSettings {
+        load_substitutions: false,
+        ..FontSettings::default()
+    };
     if let Some(dir) = std::env::var_os("WINDIR") {
         let path = Path::new(&dir).join("Fonts").join(file);
         if let Ok(bytes) = std::fs::read(path) {
-            if let Ok(font) = Font::from_bytes(bytes, FontSettings::default()) {
+            if let Ok(font) = Font::from_bytes(bytes, settings) {
                 return Some(font);
             }
         }
@@ -295,7 +303,7 @@ fn load_system_font(file: &str) -> Option<Font> {
     ];
     for path in fallbacks {
         if let Ok(bytes) = std::fs::read(path) {
-            if let Ok(font) = Font::from_bytes(bytes, FontSettings::default()) {
+            if let Ok(font) = Font::from_bytes(bytes, settings) {
                 return Some(font);
             }
         }

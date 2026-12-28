@@ -135,15 +135,36 @@ pub struct Renderer {
     frame_batches: Vec<Batch>,
 }
 
-fn create_fast_instance() -> wgpu::Instance {
-    // On Windows, prefer DX12 directly to avoid enumerating slow Vulkan ICDs & overlay layers
-    // (Steam, OBS, RTSS, etc.), which otherwise add ~400ms+ to startup.
-    #[cfg(windows)]
-    let backends = wgpu::Backends::DX12;
-    #[cfg(not(windows))]
-    let backends = wgpu::Backends::PRIMARY;
+fn create_fast_instance(transparent: bool) -> wgpu::Instance {
+    // Allow explicit backend override via `TESSERA_BACKEND=gl|dx12|vk|primary`.
+    let backends = match std::env::var("TESSERA_BACKEND").as_deref() {
+        Ok("gl") | Ok("opengl") => wgpu::Backends::GL,
+        Ok("dx12") => wgpu::Backends::DX12,
+        Ok("vk") | Ok("vulkan") => wgpu::Backends::VULKAN,
+        Ok("primary") => wgpu::Backends::PRIMARY,
+        _ => {
+            #[cfg(windows)]
+            {
+                // On Windows opaque windows (the common case), native WGL (`Backends::GL`)
+                // attaches directly to the active desktop GPU in ~90ms without enumerating
+                // DXGI adapters or waking a sleeping Optimus/hybrid discrete GPU (~2,000ms
+                // hardware stall in DX12). Transparent Mica/Acrylic/frameless-alpha windows
+                // keep DX12 for DWM DirectComposition `PreMultiplied` alpha.
+                if transparent {
+                    wgpu::Backends::DX12
+                } else {
+                    wgpu::Backends::GL
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = transparent;
+                wgpu::Backends::PRIMARY
+            }
+        }
+    };
 
-    // Disable heavy D3D12/Vulkan SDK debug validation layers by default (even in `cargo run`
+    // Disable heavy D3D12/Vulkan/GL debug validation layers by default (even in `cargo run`
     // debug builds, where `d3d12SDKLayers.dll` adds 500–2500ms to device & pipeline startup).
     // Opt in anytime via `TESSERA_GPU_DEBUG=1`.
     let flags = if std::env::var_os("TESSERA_GPU_DEBUG").is_some() {
@@ -172,20 +193,38 @@ fn preferred_power_preference() -> wgpu::PowerPreference {
     }
 }
 
+fn profiling_enabled() -> bool {
+    std::env::var_os("TESSERA_PROFILE").is_some()
+}
+
 impl Renderer {
     pub fn new(window: Arc<Window>, transparent: bool) -> Result<Self, RenderError> {
+        Self::new_with_font_handle(window, transparent, None)
+    }
+
+    /// Initializes the GPU renderer, optionally reusing a `FontAtlas` already loading on a
+    /// background thread (started before window creation) to overlap font & GPU init.
+    pub fn new_with_font_handle(
+        window: Arc<Window>,
+        transparent: bool,
+        font_handle: Option<std::thread::JoinHandle<FontAtlas>>,
+    ) -> Result<Self, RenderError> {
+        let prof = profiling_enabled();
+        let t0 = std::time::Instant::now();
         let size = window.inner_size();
         let width = size.width.max(1);
         let height = size.height.max(1);
 
-        // Kick off parallel font parsing immediately while DX12/GPU initializes!
-        let font_handle = std::thread::spawn(FontAtlas::new);
+        // Kick off parallel font parsing immediately if caller did not pre-spawn it.
+        let font_handle = font_handle.unwrap_or_else(|| std::thread::spawn(FontAtlas::new));
         let power_preference = preferred_power_preference();
 
-        let mut instance = create_fast_instance();
+        let mut instance = create_fast_instance(transparent);
+        let t_inst = t0.elapsed();
         let mut surface = instance
             .create_surface(window.clone())
             .map_err(|e| RenderError::SurfaceCreation(e.to_string()))?;
+        let t_surf = t0.elapsed();
 
         let adapter = match pollster::block_on(instance.request_adapter(
             &wgpu::RequestAdapterOptions {
@@ -196,9 +235,14 @@ impl Renderer {
         )) {
             Some(a) => a,
             None => {
-                // Fallback to all primary backends if DX12 is unavailable
+                // Fallback to DX12 / all primary backends if the fast backend is unavailable.
+                let fallback_backends = if cfg!(windows) {
+                    wgpu::Backends::DX12 | wgpu::Backends::PRIMARY
+                } else {
+                    wgpu::Backends::PRIMARY
+                };
                 instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-                    backends: wgpu::Backends::PRIMARY,
+                    backends: fallback_backends,
                     flags: wgpu::InstanceFlags::empty(),
                     ..Default::default()
                 });
@@ -213,6 +257,8 @@ impl Renderer {
                 .ok_or(RenderError::NoAdapter)?
             }
         };
+        let t_adp = t0.elapsed();
+        let adapter_name = if prof { adapter.get_info().name } else { String::new() };
 
         let (device, queue) = pollster::block_on(adapter.request_device(
             &wgpu::DeviceDescriptor {
@@ -224,6 +270,7 @@ impl Renderer {
             None,
         ))
         .map_err(|e| RenderError::DeviceRequest(e.to_string()))?;
+        let t_dev = t0.elapsed();
 
         let caps = surface.get_capabilities(&adapter);
         let format = caps
@@ -246,6 +293,7 @@ impl Renderer {
             desired_maximum_frame_latency: 2,
         };
         surface.configure(&device, &config);
+        let t_cfg = t0.elapsed();
 
         let target = RenderTarget::Surface {
             surface,
@@ -253,16 +301,36 @@ impl Renderer {
             supported_alpha_modes: caps.alpha_modes,
         };
         let fonts = font_handle.join().unwrap_or_else(|_| FontAtlas::new());
-        Ok(Self::from_target(target, device, queue, format, width, height, fonts))
+        let t_fnt = t0.elapsed();
+        let out = Self::from_target(target, device, queue, format, width, height, fonts);
+        let t_pipe = t0.elapsed();
+        if prof {
+            eprintln!(
+                "[tessera-prof] gpu='{}' inst={:.0}ms surf={:.0}ms adp={:.0}ms dev={:.0}ms cfg={:.0}ms font_wait={:.0}ms pipe={:.0}ms total={:.0}ms",
+                adapter_name,
+                t_inst.as_secs_f64() * 1000.0,
+                (t_surf - t_inst).as_secs_f64() * 1000.0,
+                (t_adp - t_surf).as_secs_f64() * 1000.0,
+                (t_dev - t_adp).as_secs_f64() * 1000.0,
+                (t_cfg - t_dev).as_secs_f64() * 1000.0,
+                (t_fnt - t_cfg).as_secs_f64() * 1000.0,
+                (t_pipe - t_fnt).as_secs_f64() * 1000.0,
+                t_pipe.as_secs_f64() * 1000.0,
+            );
+        }
+        Ok(out)
     }
 
     /// Creates a silent, windowless offscreen GPU renderer for headless PNG snapshots and visual CI.
     pub fn new_headless(width: u32, height: u32) -> Result<Self, RenderError> {
+        let prof = profiling_enabled();
+        let t0 = std::time::Instant::now();
         let width = width.max(1);
         let height = height.max(1);
         let font_handle = std::thread::spawn(FontAtlas::new);
         let power_preference = preferred_power_preference();
-        let instance = create_fast_instance();
+        let instance = create_fast_instance(false);
+        let t_inst = t0.elapsed();
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference,
             compatible_surface: None,
@@ -270,17 +338,26 @@ impl Renderer {
         }))
         .or_else(|| {
             let fallback = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-                backends: wgpu::Backends::PRIMARY,
+                backends: wgpu::Backends::DX12 | wgpu::Backends::PRIMARY,
                 flags: wgpu::InstanceFlags::empty(),
                 ..Default::default()
             });
             pollster::block_on(fallback.request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference,
                 compatible_surface: None,
-                force_fallback_adapter: true,
+                force_fallback_adapter: false,
             }))
+            .or_else(|| {
+                pollster::block_on(fallback.request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference,
+                    compatible_surface: None,
+                    force_fallback_adapter: true,
+                }))
+            })
         })
         .ok_or(RenderError::NoAdapter)?;
+        let t_adp = t0.elapsed();
+        let adapter_name = if prof { adapter.get_info().name } else { String::new() };
 
         let (device, queue) = pollster::block_on(adapter.request_device(
             &wgpu::DeviceDescriptor {
@@ -292,6 +369,7 @@ impl Renderer {
             None,
         ))
         .map_err(|e| RenderError::DeviceRequest(e.to_string()))?;
+        let t_dev = t0.elapsed();
 
         let format = wgpu::TextureFormat::Rgba8UnormSrgb;
         let (texture, view) = create_offscreen_target(&device, width, height, format);
@@ -302,7 +380,22 @@ impl Renderer {
             height,
         };
         let fonts = font_handle.join().unwrap_or_else(|_| FontAtlas::new());
-        Ok(Self::from_target(target, device, queue, format, width, height, fonts))
+        let t_fnt = t0.elapsed();
+        let out = Self::from_target(target, device, queue, format, width, height, fonts);
+        let t_pipe = t0.elapsed();
+        if prof {
+            eprintln!(
+                "[tessera-prof] gpu='{}' inst={:.0}ms adp={:.0}ms dev={:.0}ms font_wait={:.0}ms pipe={:.0}ms total={:.0}ms",
+                adapter_name,
+                t_inst.as_secs_f64() * 1000.0,
+                (t_adp - t_inst).as_secs_f64() * 1000.0,
+                (t_dev - t_adp).as_secs_f64() * 1000.0,
+                (t_fnt - t_dev).as_secs_f64() * 1000.0,
+                (t_pipe - t_fnt).as_secs_f64() * 1000.0,
+                t_pipe.as_secs_f64() * 1000.0,
+            );
+        }
+        Ok(out)
     }
 
     fn from_target(

@@ -6,7 +6,7 @@ use std::time::Instant;
 use tessera_core::{
     ImeEvent, Key, KeyState, Modifiers, MouseButton, Point, PointerEvent, Size, TextMeasurer,
 };
-use tessera_render::{DrawList, Painter, Renderer};
+use tessera_render::{DrawList, FontAtlas, Painter, Renderer};
 use tessera_window::{ChromeMode, SystemBackdrop, WindowConfig, WindowController};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -70,6 +70,7 @@ pub trait TesseraApp {
 struct Runner<A: TesseraApp> {
     config: WindowConfig,
     app: A,
+    font_handle: Option<std::thread::JoinHandle<FontAtlas>>,
     controller: Option<WindowController>,
     renderer: Option<Renderer>,
     draw_list: DrawList,
@@ -110,18 +111,28 @@ impl<A: TesseraApp> ApplicationHandler for Runner<A> {
             ));
         }
 
+        let prof = std::env::var_os("TESSERA_PROFILE").is_some();
+        let t0 = Instant::now();
         let window = Arc::new(
             event_loop
                 .create_window(attrs)
                 .expect("Failed to create Tessera window"),
         );
         window.set_ime_allowed(true);
+        let t_win = t0.elapsed();
 
         let controller = WindowController::new(window.clone(), &self.config);
-        let mut renderer =
-            Renderer::new(window.clone(), transparent).expect("Failed to initialize wgpu renderer");
+        let t_ctrl = t0.elapsed();
+        let mut renderer = Renderer::new_with_font_handle(
+            window.clone(),
+            transparent,
+            self.font_handle.take(),
+        )
+        .expect("Failed to initialize wgpu renderer");
+        let t_rend = t0.elapsed();
 
         self.app.init(&controller, &mut renderer);
+        let t_init = t0.elapsed();
 
         // Render frame 0 before revealing the window so there is zero white/blank flash on open.
         let mut init_ctx = FrameContext {
@@ -138,6 +149,7 @@ impl<A: TesseraApp> ApplicationHandler for Runner<A> {
         };
         renderer.set_transparent(controller.needs_transparent_surface());
         self.continuous_redraw = self.app.update_with_measurer(&mut init_ctx, &renderer.fonts);
+        let t_upd = t0.elapsed();
         self.app.pre_render(&init_ctx, &mut renderer);
         let phys = renderer.surface_size();
         {
@@ -151,9 +163,24 @@ impl<A: TesseraApp> ApplicationHandler for Runner<A> {
             );
             self.app.render(&init_ctx, &mut painter);
         }
+        let t_paint = t0.elapsed();
         renderer.render(&self.draw_list, 0.0, init_ctx.scale);
+        let t_pres = t0.elapsed();
 
         window.set_visible(true);
+        if prof {
+            eprintln!(
+                "[tessera-prof] app: win={:.0}ms ctrl={:.0}ms renderer={:.0}ms init={:.0}ms f0_upd={:.0}ms f0_paint={:.0}ms f0_pres={:.0}ms TOTAL={:.0}ms",
+                t_win.as_secs_f64() * 1000.0,
+                (t_ctrl - t_win).as_secs_f64() * 1000.0,
+                (t_rend - t_ctrl).as_secs_f64() * 1000.0,
+                (t_init - t_rend).as_secs_f64() * 1000.0,
+                (t_upd - t_init).as_secs_f64() * 1000.0,
+                (t_paint - t_upd).as_secs_f64() * 1000.0,
+                (t_pres - t_paint).as_secs_f64() * 1000.0,
+                t_pres.as_secs_f64() * 1000.0,
+            );
+        }
         controller.request_redraw();
         self.controller = Some(controller);
         self.renderer = Some(renderer);
@@ -353,12 +380,17 @@ impl<A: TesseraApp> ApplicationHandler for Runner<A> {
 
 /// Launches a Tessera application with the given window configuration.
 pub fn run<A: TesseraApp>(config: WindowConfig, app: A) {
+    // Begin loading system fonts immediately on a background thread so font parsing
+    // overlaps with EventLoop creation, Win32 window creation, and GPU initialization.
+    let font_handle = Some(std::thread::spawn(FontAtlas::new));
+
     let event_loop = EventLoop::new().expect("Failed to create winit event loop");
     event_loop.set_control_flow(ControlFlow::Wait);
 
     let mut runner = Runner {
         config,
         app,
+        font_handle,
         controller: None,
         renderer: None,
         draw_list: DrawList::new(),
