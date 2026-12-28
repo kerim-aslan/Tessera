@@ -1006,4 +1006,16 @@ mod tests {
         }
         assert!(!rt.update(0.016, Size::new(320.0, 240.0), &b));
     }
+
+    #[test]
+    fn toolbar_separator_cross_t_is_zero_when_parked_and_peaks_mid_crossing() {
+        use crate::widgets_studio::toolbar_separator_cross_t;
+        // Picker parked above separator (y=158..192), separator center at 200.5
+        assert_eq!(toolbar_separator_cross_t(158.0, 192.0, 200.5), 0.0);
+        // Rect parked below separator (y=205..239), separator center at 200.5
+        assert_eq!(toolbar_separator_cross_t(205.0, 239.0, 200.5), 0.0);
+        // Indicator gliding right across the separator -> peaks near 1.0!
+        let mid = toolbar_separator_cross_t(182.0, 220.0, 200.5);
+        assert!(mid > 0.95, "expected peak crossing factor near 1.0, got {mid}");
+    }
 }

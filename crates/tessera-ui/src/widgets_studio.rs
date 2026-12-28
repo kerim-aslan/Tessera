@@ -1074,8 +1074,26 @@ pub fn toolbar_hit_test(rect: Rect, vertical: bool, items: &[ToolItem], pos: Poi
     None
 }
 
+/// Computes the smooth `0.0..=1.0` separator-crossing factor for an indicator span `(s0, s1)`.
+/// Guaranteed to be `0.0` when parked on any adjacent tool button, peaking at `1.0` mid-crossing.
+#[inline]
+pub fn toolbar_separator_cross_t(s0: f32, s1: f32, sep_center: f32) -> f32 {
+    let mid = (s0 + s1) * 0.5;
+    let half_span = ((s1 - s0) * 0.5).max(17.0);
+    let dist = (mid - sep_center).abs();
+    let trigger_r = (half_span + 2.0).max(19.0);
+    if dist < trigger_r {
+        let u = 1.0 - (dist / trigger_r);
+        u * u * (3.0 - 2.0 * u)
+    } else {
+        0.0
+    }
+}
+
 /// Renders a calm, matte-pastel spring-animated `Toolbar` (zero neon glow!).
-/// Supports `"pill"` (default: soft matte capsule only) or `"line"` (clean sliding accent bar only).
+/// Supports `"pill"` (soft matte capsule only) or `"line"` / `"underline"` (elastic sliding edge bar only).
+/// When the sliding indicator crosses a separator line in either mode, the separator smoothly parts
+/// and the indicator gives a subtle zero-latency tactile squeeze.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_toolbar(
     painter: &mut Painter<'_>,
@@ -1101,39 +1119,63 @@ pub fn draw_toolbar(
     let btn_sz = 34.0;
     let gap = 4.0;
 
-    // 1. Elastic spring-animated active indicator: EITHER matte pill OR clean side bar (never both, no neon glow)
     let active_span = indicator.or_else(|| toolbar_active_span(vertical, items, active_id));
+
+    // Pre-scan separator centers to compute live crossing factor (0.0 when parked, 1.0 mid-crossing)
+    let mut max_cross_t = 0.0f32;
+    if let Some((s0, s1)) = active_span {
+        let mut scan = 6.0f32;
+        for item in items {
+            if item.separator {
+                let sep_c = scan + 4.5;
+                max_cross_t = max_cross_t.max(toolbar_separator_cross_t(s0, s1, sep_c));
+                scan += 9.0;
+            } else {
+                scan += btn_sz + gap;
+            }
+        }
+    }
+
+    // 1. Elastic spring-animated active indicator: EITHER matte pill OR elastic side bar (never both)
     if let Some((s0, s1)) = active_span {
         let len = (s1 - s0).max(24.0);
-        let pill = if vertical {
-            Rect::new(rect.center().x - btn_sz * 0.5, rect.y + s0, btn_sz, len)
-        } else {
-            Rect::new(rect.x + s0, rect.center().y - btn_sz * 0.5, len, btn_sz)
-        };
         if is_line {
+            let bar_thick = 2.6 + max_cross_t * 0.9;
+            let bar_start = s0 + 8.5;
+            let bar_end = s1 - 8.5;
+            let bar_len = (bar_end - bar_start).max(16.0);
+            let bar_col = p.accent.lerp(p.text_primary, max_cross_t * 0.18).mul_alpha(alpha);
             if vertical {
                 painter.fill_rounded(
-                    Rect::new(rect.x + 2.5, pill.center().y - 8.5, 2.6, 17.0),
-                    1.3,
-                    p.accent.mul_alpha(alpha),
+                    Rect::new(rect.x + 2.5, rect.y + bar_start, bar_thick, bar_len),
+                    bar_thick * 0.5,
+                    bar_col,
                 );
             } else {
                 painter.fill_rounded(
-                    Rect::new(pill.center().x - 8.5, rect.bottom() - 5.0, 17.0, 2.6),
-                    1.3,
-                    p.accent.mul_alpha(alpha),
+                    Rect::new(rect.x + bar_start, rect.bottom() - 2.5 - bar_thick, bar_len, bar_thick),
+                    bar_thick * 0.5,
+                    bar_col,
                 );
             }
         } else {
-            let matte_fill = if theme.is_dark {
-                p.bg_active.lerp(p.accent, 0.14)
+            // Subtle organic waist-pinch (2.5px) as the capsule slips through a separator gate
+            let pinch = max_cross_t * 2.5;
+            let cross_sz = (btn_sz - pinch * 2.0).max(24.0);
+            let pill = if vertical {
+                Rect::new(rect.center().x - cross_sz * 0.5, rect.y + s0, cross_sz, len)
             } else {
-                p.accent.with_alpha(0.12)
+                Rect::new(rect.x + s0, rect.center().y - cross_sz * 0.5, len, cross_sz)
+            };
+            let matte_fill = if theme.is_dark {
+                p.bg_active.lerp(p.accent, 0.14 + max_cross_t * 0.05)
+            } else {
+                p.accent.with_alpha(0.12 + max_cross_t * 0.04)
             };
             let matte_border = if theme.is_dark {
-                p.border_strong.lerp(p.accent, 0.28)
+                p.border_strong.lerp(p.accent, 0.28 + max_cross_t * 0.18)
             } else {
-                p.accent.with_alpha(0.32)
+                p.accent.with_alpha(0.32 + max_cross_t * 0.16)
             };
             painter
                 .quad(pill)
@@ -1144,24 +1186,64 @@ pub fn draw_toolbar(
         }
     }
 
-    // 2. Separators, subtle hover highlight, and clean centered icons (shortcut shown in hover tooltip)
-    let mut cpos = if vertical { rect.y + 6.0 } else { rect.x + 6.0 };
+    // 2. Separators (with smooth parting/dodge micro-animation on crossing), hover highlight & icons
+    let mut local_pos = 6.0f32;
     for item in items {
+        let cpos = if vertical { rect.y + local_pos } else { rect.x + local_pos };
         if item.separator {
+            let sep_c = local_pos + 4.5;
+            let cross_t = active_span
+                .map(|(s0, s1)| toolbar_separator_cross_t(s0, s1, sep_c))
+                .unwrap_or(0.0);
+            let sep_col = p
+                .border_subtle
+                .lerp(p.accent.with_alpha(0.62), cross_t * 0.72)
+                .mul_alpha((1.0 - cross_t * 0.28) * alpha);
+
             if vertical {
-                painter.fill_rounded(
-                    Rect::new(rect.x + 9.0, cpos + 4.0, rect.width - 18.0, 1.0),
-                    0.0,
-                    p.border_subtle.mul_alpha(alpha),
-                );
+                let full_x = rect.x + 9.0;
+                let full_w = (rect.width - 18.0).max(8.0);
+                let sy = cpos + 4.0;
+                if cross_t <= 0.005 {
+                    painter.fill_rounded(Rect::new(full_x, sy, full_w, 1.0), 0.5, sep_col);
+                } else if is_line {
+                    // Dodge gracefully away from the gliding left-edge bar
+                    let dodge = cross_t * 9.5;
+                    let w = (full_w - dodge).max(6.0);
+                    painter.fill_rounded(Rect::new(full_x + dodge, sy, w, 1.15), 0.55, sep_col);
+                } else {
+                    // Part smoothly from center outward like a tiny tactile gate as the pill slips through
+                    let gap_w = full_w * (0.68 * cross_t);
+                    let seg_w = ((full_w - gap_w) * 0.5).max(3.0);
+                    painter.fill_rounded(Rect::new(full_x, sy, seg_w, 1.15), 0.55, sep_col);
+                    painter.fill_rounded(
+                        Rect::new(full_x + full_w - seg_w, sy, seg_w, 1.15),
+                        0.55,
+                        sep_col,
+                    );
+                }
             } else {
-                painter.fill_rounded(
-                    Rect::new(cpos + 4.0, rect.y + 9.0, 1.0, rect.height - 18.0),
-                    0.0,
-                    p.border_subtle.mul_alpha(alpha),
-                );
+                let full_y = rect.y + 9.0;
+                let full_h = (rect.height - 18.0).max(8.0);
+                let sx = cpos + 4.0;
+                if cross_t <= 0.005 {
+                    painter.fill_rounded(Rect::new(sx, full_y, 1.0, full_h), 0.5, sep_col);
+                } else if is_line {
+                    let dodge = cross_t * 9.5;
+                    let h = (full_h - dodge).max(6.0);
+                    painter.fill_rounded(Rect::new(sx, full_y, 1.15, h), 0.55, sep_col);
+                } else {
+                    let gap_h = full_h * (0.68 * cross_t);
+                    let seg_h = ((full_h - gap_h) * 0.5).max(3.0);
+                    painter.fill_rounded(Rect::new(sx, full_y, 1.15, seg_h), 0.55, sep_col);
+                    painter.fill_rounded(
+                        Rect::new(sx, full_y + full_h - seg_h, 1.15, seg_h),
+                        0.55,
+                        sep_col,
+                    );
+                }
             }
-            cpos += 9.0;
+            local_pos += 9.0;
             continue;
         }
         let r = if vertical {
@@ -1192,7 +1274,7 @@ pub fn draw_toolbar(
             })
             .mul_alpha(alpha),
         );
-        cpos += btn_sz + gap;
+        local_pos += btn_sz + gap;
     }
 }
 
