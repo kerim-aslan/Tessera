@@ -149,6 +149,9 @@ impl<A: TesseraApp> ApplicationHandler for Runner<A> {
                 }
                 controller.request_redraw();
             }
+            WindowEvent::Moved(_) => {
+                controller.request_redraw();
+            }
             WindowEvent::ScaleFactorChanged { .. } => {
                 let (w, h) = controller.physical_size();
                 if let Some(renderer) = self.renderer.as_mut() {

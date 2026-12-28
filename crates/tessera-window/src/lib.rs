@@ -26,8 +26,27 @@ pub struct WindowController {
     window: Arc<Window>,
     hit_test: Arc<RwLock<HitTestCallback>>,
     chrome_mode: ChromeMode,
+    corners: Arc<AtomicU8>,
     last_cursor: Arc<AtomicU8>,
     needs_transparent: Arc<AtomicBool>,
+}
+
+fn corners_to_u8(c: WindowCorners) -> u8 {
+    match c {
+        WindowCorners::Default => 0,
+        WindowCorners::Square => 1,
+        WindowCorners::Round => 2,
+        WindowCorners::RoundSmall => 3,
+    }
+}
+
+fn u8_to_corners(v: u8) -> WindowCorners {
+    match v {
+        0 => WindowCorners::Default,
+        1 => WindowCorners::Square,
+        3 => WindowCorners::RoundSmall,
+        _ => WindowCorners::Round,
+    }
 }
 
 impl WindowController {
@@ -42,6 +61,7 @@ impl WindowController {
             window: window.clone(),
             hit_test: hit_test.clone(),
             chrome_mode: config.chrome,
+            corners: Arc::new(AtomicU8::new(corners_to_u8(config.corners))),
             last_cursor: Arc::new(AtomicU8::new(0)),
             needs_transparent: Arc::new(AtomicBool::new(initial_transparent)),
         };
@@ -69,8 +89,33 @@ impl WindowController {
 
     /// Sets Windows 11 DWM rounded corner preference.
     pub fn set_corners(&self, corners: WindowCorners) {
+        self.corners.store(corners_to_u8(corners), Ordering::Relaxed);
         #[cfg(windows)]
         win32::set_window_corners(&self.window, corners);
+    }
+
+    /// Returns the currently configured `WindowCorners` preference.
+    pub fn corners(&self) -> WindowCorners {
+        u8_to_corners(self.corners.load(Ordering::Relaxed))
+    }
+
+    /// Returns `true` when the OS window has square corners because it is maximized or
+    /// Aero-snapped / docked to a screen edge on Windows 11.
+    pub fn is_snapped_or_maximized(&self) -> bool {
+        #[cfg(windows)]
+        {
+            win32::is_window_snapped_or_maximized(&self.window)
+        }
+        #[cfg(not(windows))]
+        {
+            self.window.is_maximized()
+        }
+    }
+
+    /// Returns the exact logical corner radius (`8.0`, `4.0`, or `0.0`) matching the OS window's
+    /// live corner clip — automatically `0.0` when maximized or Aero-snapped/docked.
+    pub fn effective_corner_radius(&self) -> f32 {
+        self.corners().logical_radius(self.is_snapped_or_maximized())
     }
 
     /// Sets Windows 11 system backdrop (None, Mica, Acrylic, MicaAlt).

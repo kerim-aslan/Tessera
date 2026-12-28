@@ -11,17 +11,19 @@ use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
     DWMWCP_DEFAULT, DWMWCP_DONOTROUND, DWMWCP_ROUND, DWMWCP_ROUNDSMALL,
 };
-use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
+use windows_sys::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MonitorFromWindow, ScreenToClient, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+};
 use windows_sys::Win32::UI::Controls::MARGINS;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, IsZoomed, PostMessageW, SetWindowPos, ShowWindow, HTBOTTOM, HTBOTTOMLEFT,
-    HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTCLOSE, HTLEFT, HTMAXBUTTON, HTMINBUTTON, HTRIGHT,
-    HTTOP, HTTOPLEFT, HTTOPRIGHT, NCCALCSIZE_PARAMS, SM_CXFRAME, SM_CXPADDEDBORDER, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SW_MAXIMIZE,
-    SW_MINIMIZE, SW_RESTORE, WM_CLOSE, WM_ERASEBKGND, WM_NCCALCSIZE, WM_NCHITTEST,
-    WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCDESTROY,
+    GetClientRect, GetWindowPlacement, GetWindowRect, IsIconic, IsZoomed, PostMessageW,
+    SetWindowPos, ShowWindow, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTCLOSE,
+    HTLEFT, HTMAXBUTTON, HTMINBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, NCCALCSIZE_PARAMS,
+    SM_CXFRAME, SM_CXPADDEDBORDER, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
+    SWP_NOSIZE, SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, WINDOWPLACEMENT, WM_CLOSE,
+    WM_ERASEBKGND, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
 };
 use winit::window::Window;
 
@@ -106,6 +108,90 @@ pub fn set_dark_mode(window: &Window, dark: bool) {
             (&val as *const i32).cast::<c_void>(),
             std::mem::size_of::<i32>() as u32,
         );
+    }
+}
+
+/// Returns `true` when Windows 11 DWM forces square (unrounded) corners on this window —
+/// i.e. when the window is maximized OR Aero-snapped / docked to a monitor work-area edge.
+pub fn is_window_snapped_or_maximized(window: &Window) -> bool {
+    let Some(hwnd) = hwnd_from_window(window) else {
+        return false;
+    };
+    unsafe {
+        if IsIconic(hwnd) != 0 {
+            return false;
+        }
+        if IsZoomed(hwnd) != 0 {
+            return true;
+        }
+
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        if GetWindowRect(hwnd, &mut rect) == 0 {
+            return false;
+        }
+
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if monitor.is_null() {
+            return false;
+        }
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            rcMonitor: RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            },
+            rcWork: RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            },
+            dwFlags: 0,
+        };
+        if GetMonitorInfoW(monitor, &mut mi) == 0 {
+            return false;
+        }
+
+        let work = mi.rcWork;
+        let tol = 4i32;
+        let touches_left = (rect.left - work.left).abs() <= tol;
+        let touches_right = (rect.right - work.right).abs() <= tol;
+        let touches_top = (rect.top - work.top).abs() <= tol;
+        let touches_bottom = (rect.bottom - work.bottom).abs() <= tol;
+
+        // Spanning full monitor work-area height (left/right/third snap) or full width (top/bottom snap)
+        if (touches_top && touches_bottom) || (touches_left && touches_right) {
+            return true;
+        }
+
+        // Aero-snapped quadrant or custom snap layout: Windows preserves the floating restore rect
+        // in `rcNormalPosition` while placing the actual window rect flush against a work-area edge.
+        let touches_any_edge = touches_left || touches_right || touches_top || touches_bottom;
+        if touches_any_edge {
+            let mut wp: WINDOWPLACEMENT = std::mem::zeroed();
+            wp.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+            if GetWindowPlacement(hwnd, &mut wp) != 0 {
+                let dx = mi.rcWork.left - mi.rcMonitor.left;
+                let dy = mi.rcWork.top - mi.rcMonitor.top;
+                let norm = wp.rcNormalPosition;
+                let differs = (rect.left - (norm.left + dx)).abs() > tol
+                    || (rect.top - (norm.top + dy)).abs() > tol
+                    || (rect.right - (norm.right + dx)).abs() > tol
+                    || (rect.bottom - (norm.bottom + dy)).abs() > tol;
+                if differs {
+                    return true;
+                }
+            }
+        }
+
+        false
     }
 }
 

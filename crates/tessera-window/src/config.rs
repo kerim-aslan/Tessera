@@ -144,3 +144,20 @@ impl WindowConfig {
         self
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::WindowCorners;
+
+    #[test]
+    fn logical_radius_matches_win11_dwm_and_forces_square_when_snapped_or_maximized() {
+        assert_eq!(WindowCorners::Round.logical_radius(false), 8.0);
+        assert_eq!(WindowCorners::RoundSmall.logical_radius(false), 4.0);
+        assert_eq!(WindowCorners::Square.logical_radius(false), 0.0);
+
+        // Maximized or Aero-snapped windows MUST always use 0.0 square corners
+        assert_eq!(WindowCorners::Round.logical_radius(true), 0.0);
+        assert_eq!(WindowCorners::RoundSmall.logical_radius(true), 0.0);
+        assert_eq!(WindowCorners::Default.logical_radius(true), 0.0);
+    }
+}

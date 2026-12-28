@@ -1492,9 +1492,9 @@ impl TesseraApp for ShowcaseApp {
 
         let mut anim = false;
 
-        let now_max = ctx.window.is_maximized();
-        if now_max != self.is_maximized {
-            self.is_maximized = now_max;
+        let now_square = ctx.window.is_snapped_or_maximized();
+        if now_square != self.is_maximized {
+            self.is_maximized = now_square;
             self.bindings_dirty = true;
         }
         let target_ws_h = (ctx.size.height - 130.0).max(620.0);
