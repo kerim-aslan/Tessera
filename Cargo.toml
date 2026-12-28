@@ -45,3 +45,17 @@ tessera-window = { path = "crates/tessera-window" }
 tessera-render = { path = "crates/tessera-render" }
 tessera-ui = { path = "crates/tessera-ui" }
 tessera = { path = "crates/tessera" }
+
+# Optimize heavy GPU/font dependencies even in `cargo run` debug builds so startup & shaders
+# stay near release speed while keeping workspace incremental rebuilds fast.
+[profile.dev.package.fontdue]
+opt-level = 3
+
+[profile.dev.package.naga]
+opt-level = 2
+
+[profile.dev.package.wgpu-core]
+opt-level = 2
+
+[profile.dev.package.wgpu-hal]
+opt-level = 2

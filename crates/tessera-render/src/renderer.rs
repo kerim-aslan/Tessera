@@ -135,27 +135,84 @@ pub struct Renderer {
     frame_batches: Vec<Batch>,
 }
 
+fn create_fast_instance() -> wgpu::Instance {
+    // On Windows, prefer DX12 directly to avoid enumerating slow Vulkan ICDs & overlay layers
+    // (Steam, OBS, RTSS, etc.), which otherwise add ~400ms+ to startup.
+    #[cfg(windows)]
+    let backends = wgpu::Backends::DX12;
+    #[cfg(not(windows))]
+    let backends = wgpu::Backends::PRIMARY;
+
+    // Disable heavy D3D12/Vulkan SDK debug validation layers by default (even in `cargo run`
+    // debug builds, where `d3d12SDKLayers.dll` adds 500–2500ms to device & pipeline startup).
+    // Opt in anytime via `TESSERA_GPU_DEBUG=1`.
+    let flags = if std::env::var_os("TESSERA_GPU_DEBUG").is_some() {
+        wgpu::InstanceFlags::from_build_config()
+    } else {
+        wgpu::InstanceFlags::empty()
+    };
+
+    wgpu::Instance::new(&wgpu::InstanceDescriptor {
+        backends,
+        flags,
+        ..Default::default()
+    })
+}
+
+fn preferred_power_preference() -> wgpu::PowerPreference {
+    // Desktop 2D UI runs smoothly at 120+ FPS on integrated GPUs without keeping laptop
+    // discrete GPUs awake. Opt into discrete GPU via `TESSERA_GPU=high`.
+    if matches!(
+        std::env::var("TESSERA_GPU").as_deref(),
+        Ok("high") | Ok("discrete")
+    ) {
+        wgpu::PowerPreference::HighPerformance
+    } else {
+        wgpu::PowerPreference::LowPower
+    }
+}
+
 impl Renderer {
     pub fn new(window: Arc<Window>, transparent: bool) -> Result<Self, RenderError> {
         let size = window.inner_size();
         let width = size.width.max(1);
         let height = size.height.max(1);
 
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::DX12 | wgpu::Backends::VULKAN | wgpu::Backends::PRIMARY,
-            ..Default::default()
-        });
+        // Kick off parallel font parsing immediately while DX12/GPU initializes!
+        let font_handle = std::thread::spawn(FontAtlas::new);
+        let power_preference = preferred_power_preference();
 
-        let surface = instance
-            .create_surface(window)
+        let mut instance = create_fast_instance();
+        let mut surface = instance
+            .create_surface(window.clone())
             .map_err(|e| RenderError::SurfaceCreation(e.to_string()))?;
 
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: Some(&surface),
-            force_fallback_adapter: false,
-        }))
-        .ok_or(RenderError::NoAdapter)?;
+        let adapter = match pollster::block_on(instance.request_adapter(
+            &wgpu::RequestAdapterOptions {
+                power_preference,
+                compatible_surface: Some(&surface),
+                force_fallback_adapter: false,
+            },
+        )) {
+            Some(a) => a,
+            None => {
+                // Fallback to all primary backends if DX12 is unavailable
+                instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+                    backends: wgpu::Backends::PRIMARY,
+                    flags: wgpu::InstanceFlags::empty(),
+                    ..Default::default()
+                });
+                surface = instance
+                    .create_surface(window)
+                    .map_err(|e| RenderError::SurfaceCreation(e.to_string()))?;
+                pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference,
+                    compatible_surface: Some(&surface),
+                    force_fallback_adapter: false,
+                }))
+                .ok_or(RenderError::NoAdapter)?
+            }
+        };
 
         let (device, queue) = pollster::block_on(adapter.request_device(
             &wgpu::DeviceDescriptor {
@@ -195,25 +252,30 @@ impl Renderer {
             config,
             supported_alpha_modes: caps.alpha_modes,
         };
-        Ok(Self::from_target(target, device, queue, format, width, height))
+        let fonts = font_handle.join().unwrap_or_else(|_| FontAtlas::new());
+        Ok(Self::from_target(target, device, queue, format, width, height, fonts))
     }
 
     /// Creates a silent, windowless offscreen GPU renderer for headless PNG snapshots and visual CI.
     pub fn new_headless(width: u32, height: u32) -> Result<Self, RenderError> {
         let width = width.max(1);
         let height = height.max(1);
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::DX12 | wgpu::Backends::VULKAN | wgpu::Backends::PRIMARY,
-            ..Default::default()
-        });
+        let font_handle = std::thread::spawn(FontAtlas::new);
+        let power_preference = preferred_power_preference();
+        let instance = create_fast_instance();
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
+            power_preference,
             compatible_surface: None,
             force_fallback_adapter: false,
         }))
         .or_else(|| {
-            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::LowPower,
+            let fallback = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+                backends: wgpu::Backends::PRIMARY,
+                flags: wgpu::InstanceFlags::empty(),
+                ..Default::default()
+            });
+            pollster::block_on(fallback.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference,
                 compatible_surface: None,
                 force_fallback_adapter: true,
             }))
@@ -239,7 +301,8 @@ impl Renderer {
             width,
             height,
         };
-        Ok(Self::from_target(target, device, queue, format, width, height))
+        let fonts = font_handle.join().unwrap_or_else(|_| FontAtlas::new());
+        Ok(Self::from_target(target, device, queue, format, width, height, fonts))
     }
 
     fn from_target(
@@ -249,6 +312,7 @@ impl Renderer {
         format: wgpu::TextureFormat,
         width: u32,
         height: u32,
+        fonts: FontAtlas,
     ) -> Self {
 
         // Shared globals
@@ -286,15 +350,43 @@ impl Renderer {
             }],
         });
 
-        // Built-in SDF Quad Pipeline
-        let quad_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("tessera-sdf-quad-shader"),
-            source: wgpu::ShaderSource::Wgsl(SDF_QUAD_WGSL.into()),
-        });
         let quad_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("tessera-quad-pipeline-layout"),
             bind_group_layouts: &[&quad_bgl],
             push_constant_ranges: &[],
+        });
+
+        let tex_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("tessera-tex-bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let tex_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("tessera-tex-pipeline-layout"),
+            bind_group_layouts: &[&quad_bgl, &tex_bgl],
+            push_constant_ranges: &[],
+        });
+
+        // Built-in SDF Quad Pipeline
+        let quad_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("tessera-sdf-quad-shader"),
+            source: wgpu::ShaderSource::Wgsl(SDF_QUAD_WGSL.into()),
         });
         let quad_instance_layout = wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<QuadInstance>() as wgpu::BufferAddress,
@@ -318,12 +410,6 @@ impl Renderer {
             &[quad_instance_layout],
             format,
         );
-        let quad_instance_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("tessera-quad-instances"),
-            size: (INITIAL_QUAD_CAPACITY * std::mem::size_of::<QuadInstance>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
 
         // Built-in SDF Line Pipeline
         let line_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -349,43 +435,11 @@ impl Renderer {
             &[line_instance_layout],
             format,
         );
-        let line_instance_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("tessera-line-instances"),
-            size: (INITIAL_LINE_CAPACITY * std::mem::size_of::<LineInstance>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
 
         // Built-in Textured Quad Pipeline
-        let tex_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("tessera-tex-bgl"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
-        });
         let tex_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("tessera-textured-quad-shader"),
             source: wgpu::ShaderSource::Wgsl(TEXTURED_QUAD_WGSL.into()),
-        });
-        let tex_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("tessera-tex-pipeline-layout"),
-            bind_group_layouts: &[&quad_bgl, &tex_bgl],
-            push_constant_ranges: &[],
         });
         let tex_instance_layout = wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<TexturedInstance>() as wgpu::BufferAddress,
@@ -406,6 +460,19 @@ impl Renderer {
             &[tex_instance_layout],
             format,
         );
+
+        let quad_instance_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("tessera-quad-instances"),
+            size: (INITIAL_QUAD_CAPACITY * std::mem::size_of::<QuadInstance>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let line_instance_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("tessera-line-instances"),
+            size: (INITIAL_LINE_CAPACITY * std::mem::size_of::<LineInstance>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let sampler_nearest = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("tessera-sampler-nearest"),
             mag_filter: wgpu::FilterMode::Nearest,
@@ -479,7 +546,7 @@ impl Renderer {
             tex_instance_capacity: INITIAL_TEX_CAPACITY,
             textures,
             free_textures: Vec::new(),
-            fonts: FontAtlas::new(),
+            fonts,
             custom_bgl,
             custom_uniform_buf,
             custom_uniform_bg,

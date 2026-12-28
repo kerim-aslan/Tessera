@@ -1322,6 +1322,13 @@ impl ShowcaseApp {
         });
     }
 
+    fn ensure_shaders(&mut self, renderer: &mut Renderer) {
+        if self.page == 1 && !self.shaders.contains_key("pastel_silk") {
+            let silk = renderer.register_fragment_shader("pastel_silk", PASTEL_SILK_WGSL);
+            self.shaders.insert("pastel_silk".into(), silk);
+        }
+    }
+
     fn render_headless_snapshot(
         mut self,
         out_path: &str,
@@ -1342,10 +1349,9 @@ impl ShowcaseApp {
     ) {
         let mut renderer =
             Renderer::new_headless(width, height).expect("headless wgpu renderer failed");
-        let silk = renderer.register_fragment_shader("pastel_silk", PASTEL_SILK_WGSL);
-        self.shaders.insert("pastel_silk".into(), silk);
 
         self.page = page.min(5);
+        self.ensure_shaders(&mut renderer);
         self.modal_open = modal_open;
         self.drawer_open = drawer_open;
         self.select_open_preview = select_open;
@@ -1413,16 +1419,17 @@ impl ShowcaseApp {
 }
 
 impl TesseraApp for ShowcaseApp {
-    fn init(&mut self, window: &WindowController, renderer: &mut Renderer) {
-        let silk = renderer.register_fragment_shader("pastel_silk", PASTEL_SILK_WGSL);
-        self.shaders.insert("pastel_silk".into(), silk);
-
+    fn init(&mut self, window: &WindowController, _renderer: &mut Renderer) {
         let snap = self.ui.hit_snapshot();
         window.set_hit_test(move |pos, size, is_maximized| {
             snap.read()
                 .map(|s| s.classify(pos, size, is_maximized))
                 .unwrap_or(HitTestRegion::Client)
         });
+    }
+
+    fn pre_render(&mut self, _ctx: &FrameContext<'_>, renderer: &mut Renderer) {
+        self.ensure_shaders(renderer);
     }
 
     fn on_pointer(&mut self, event: PointerEvent, window: &WindowController) {

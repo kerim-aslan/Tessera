@@ -61,9 +61,18 @@ impl Default for FontAtlas {
 
 impl FontAtlas {
     pub fn new() -> Self {
-        let regular = load_system_font("segoeui.ttf");
-        let bold = load_system_font("seguisb.ttf").or_else(|| load_system_font("segoeuib.ttf"));
-        let mono = load_system_font("consola.ttf");
+        let (regular, bold, mono) = std::thread::scope(|s| {
+            let h_reg = s.spawn(|| load_system_font("segoeui.ttf"));
+            let h_bold = s.spawn(|| {
+                load_system_font("seguisb.ttf").or_else(|| load_system_font("segoeuib.ttf"))
+            });
+            let h_mono = s.spawn(|| load_system_font("consola.ttf"));
+            (
+                h_reg.join().ok().flatten(),
+                h_bold.join().ok().flatten(),
+                h_mono.join().ok().flatten(),
+            )
+        });
         Self {
             regular,
             bold,

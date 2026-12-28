@@ -100,7 +100,8 @@ impl<A: TesseraApp> ApplicationHandler for Runner<A> {
             ))
             .with_decorations(decorations)
             .with_transparent(transparent)
-            .with_resizable(self.config.resizable);
+            .with_resizable(self.config.resizable)
+            .with_visible(false);
 
         if let Some(min) = self.config.min_size {
             attrs = attrs.with_min_inner_size(LogicalSize::new(
@@ -122,6 +123,37 @@ impl<A: TesseraApp> ApplicationHandler for Runner<A> {
 
         self.app.init(&controller, &mut renderer);
 
+        // Render frame 0 before revealing the window so there is zero white/blank flash on open.
+        let mut init_ctx = FrameContext {
+            window: &controller,
+            size: controller.logical_size(),
+            scale: controller.scale_factor().max(1.0),
+            dt: 1.0 / 60.0,
+            time: 0.0,
+            cursor: self.cursor,
+            modifiers: self.modifiers,
+            focused: self.focused,
+            maximized: controller.is_maximized(),
+            should_close: false,
+        };
+        renderer.set_transparent(controller.needs_transparent_surface());
+        self.continuous_redraw = self.app.update_with_measurer(&mut init_ctx, &renderer.fonts);
+        self.app.pre_render(&init_ctx, &mut renderer);
+        let phys = renderer.surface_size();
+        {
+            let mut painter = Painter::new(
+                &mut self.draw_list,
+                &mut renderer.fonts,
+                phys,
+                init_ctx.scale,
+                init_ctx.cursor,
+                0.0,
+            );
+            self.app.render(&init_ctx, &mut painter);
+        }
+        renderer.render(&self.draw_list, 0.0, init_ctx.scale);
+
+        window.set_visible(true);
         controller.request_redraw();
         self.controller = Some(controller);
         self.renderer = Some(renderer);
