@@ -252,7 +252,7 @@ pub fn draw_kbd_pill(
     painter.text_centered(keys, rect, font_size, fg.mul_alpha(alpha), FontKind::Mono);
 }
 
-/// Renders a `Callout` / `Alert` pastel card.
+/// Renders a quiet, studio-crafted pastel `Callout` / `Alert` card (no cliché left-bar banner).
 #[allow(clippy::too_many_arguments)]
 pub fn draw_callout(
     painter: &mut Painter<'_>,
@@ -270,11 +270,11 @@ pub fn draw_callout(
     let icon_name = icon_override.unwrap_or(default_icon);
     let p = &theme.palette;
     let tint_bg = if theme.is_dark {
-        p.bg_surface.lerp(accent, 0.13)
+        p.bg_surface.lerp(accent, 0.075)
     } else {
-        p.bg_elevated.lerp(accent, 0.085)
+        p.bg_elevated.lerp(accent, 0.055)
     };
-    let border_col = accent.with_alpha(if theme.is_dark { 0.34 } else { 0.30 });
+    let border_col = p.border_subtle.lerp(accent, if theme.is_dark { 0.32 } else { 0.28 });
 
     painter
         .quad(rect)
@@ -283,26 +283,23 @@ pub fn draw_callout(
         .radius(11.0)
         .draw();
 
-    // Crisp rounded pastel left accent stripe
-    let stripe = Rect::new(rect.x + 1.0, rect.y + 8.0, 3.5, (rect.height - 16.0).max(12.0));
-    painter.fill_rounded(stripe, 1.75, accent.mul_alpha(0.92 * alpha));
+    // Tactile rounded-square pastel icon badge (calm & bespoke)
+    let ic_box = Rect::new(rect.x + 13.0, rect.y + 13.0, 26.0, 26.0);
+    painter
+        .quad(ic_box)
+        .fill(accent.with_alpha((if theme.is_dark { 0.16 } else { 0.12 }) * alpha))
+        .border(1.0, accent.with_alpha(0.24 * alpha))
+        .radius(7.5)
+        .draw();
+    draw_named_icon(painter, icon_name, ic_box.center(), accent.mul_alpha(alpha));
 
-    // Semantic icon inside soft tinted badge
-    let ic_center = Point::new(rect.x + 27.0, rect.y + 23.0);
-    painter.fill_rounded(
-        Rect::new(ic_center.x - 11.0, ic_center.y - 11.0, 22.0, 22.0),
-        11.0,
-        accent.with_alpha((if theme.is_dark { 0.20 } else { 0.14 }) * alpha),
-    );
-    draw_named_icon(painter, icon_name, ic_center, accent.mul_alpha(alpha));
-
-    let right_pad = if dismissible { 38.0 } else { 16.0 };
-    let text_x = rect.x + 48.0;
+    let right_pad = if dismissible { 38.0 } else { 15.0 };
+    let text_x = rect.x + 49.0;
     let text_w = (rect.right() - text_x - right_pad).max(40.0);
 
     painter.text_left_center(
         title,
-        Rect::new(text_x, rect.y + 12.0, text_w, 22.0),
+        Rect::new(text_x, rect.y + 13.0, text_w, 22.0),
         font_size,
         p.text_primary.mul_alpha(alpha),
         FontKind::Bold,
@@ -311,7 +308,7 @@ pub fn draw_callout(
     if let Some(desc) = description {
         painter.text_wrapped(
             desc,
-            Rect::new(text_x, rect.y + 35.0, text_w, (rect.height - 44.0).max(16.0)),
+            Rect::new(text_x, rect.y + 36.0, text_w, (rect.height - 44.0).max(16.0)),
             (font_size - 1.0).max(11.0),
             p.text_secondary.mul_alpha(alpha),
             FontKind::Regular,
@@ -319,7 +316,7 @@ pub fn draw_callout(
     }
 
     if dismissible {
-        let close_c = Point::new(rect.right() - 20.0, rect.y + 21.0);
+        let close_c = Point::new(rect.right() - 20.0, rect.y + 22.0);
         draw_named_icon(
             painter,
             "clear",
@@ -362,7 +359,8 @@ pub fn draw_spinner_widget(
     }
 }
 
-/// Renders a gentle pastel animated `Skeleton` shimmer placeholder.
+/// Renders a gentle pastel animated `Skeleton` shimmer placeholder with 100% SDF-accurate corners
+/// (no rectangular clip bleed on circular avatars or pill shapes).
 pub fn draw_skeleton_widget(
     painter: &mut Painter<'_>,
     rect: Rect,
@@ -372,38 +370,20 @@ pub fn draw_skeleton_widget(
     clock: f32,
     alpha: f32,
 ) {
+    let highlight = if theme.is_dark {
+        bg.lerp(Color::WHITE, 0.12)
+    } else {
+        bg.lerp(Color::WHITE, 0.56)
+    };
+    let t1 = (clock * 2.3).sin() * 0.5 + 0.5;
+    let t2 = (clock * 2.3 - 1.15).sin() * 0.5 + 0.5;
+    let c_start = bg.lerp(highlight, t1 * 0.85).mul_alpha(alpha);
+    let c_end = bg.lerp(highlight, t2 * 0.85).mul_alpha(alpha);
     painter
         .quad(rect)
-        .fill(bg.mul_alpha(alpha))
+        .gradient(tessera_core::Gradient::diagonal(c_start, c_end))
         .radius(radius)
         .draw();
-
-    painter.push_clip(rect);
-    let phase = (clock * 0.72).fract();
-    let band_w = (rect.width * 0.48).clamp(48.0, 180.0);
-    let band_x = rect.x - band_w + phase * (rect.width + band_w * 2.0);
-    let sheen = if theme.is_dark {
-        Color::WHITE.with_alpha(0.08 * alpha)
-    } else {
-        Color::WHITE.with_alpha(0.58 * alpha)
-    };
-    let band = Rect::new(band_x, rect.y, band_w, rect.height);
-    painter
-        .quad(band)
-        .gradient(tessera_core::Gradient::horizontal(
-            sheen.with_alpha(0.0),
-            sheen,
-        ))
-        .draw();
-    let band2 = Rect::new(band_x + band_w - 1.0, rect.y, band_w * 0.65, rect.height);
-    painter
-        .quad(band2)
-        .gradient(tessera_core::Gradient::horizontal(
-            sheen,
-            sheen.with_alpha(0.0),
-        ))
-        .draw();
-    painter.pop_clip();
 }
 
 /// Renders the unclipped floating dropdown menu for an open `Select` control.

@@ -27,6 +27,22 @@ pub enum WindowCorners {
     RoundSmall,
 }
 
+impl WindowCorners {
+    /// Returns the exact logical corner radius (in logical pixels) matching Windows 11 DWM
+    /// clipping geometry. Always returns `0.0` when `maximized` is `true`.
+    #[inline]
+    pub fn logical_radius(self, maximized: bool) -> f32 {
+        if maximized {
+            return 0.0;
+        }
+        match self {
+            WindowCorners::Default | WindowCorners::Round => 8.0,
+            WindowCorners::RoundSmall => 4.0,
+            WindowCorners::Square => 0.0,
+        }
+    }
+}
+
 /// Windows 11 DWM system backdrop material (`DWMWA_SYSTEMBACKDROP_TYPE`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SystemBackdrop {

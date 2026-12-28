@@ -12,23 +12,23 @@ window("Tessera Showcase") {
     row {
         h: 52
         bg: theme.panel
-        padding: (16, 0)
-        gap: 10
+        padding: (12, 0)
+        gap: 8
         align: center
         draggable: true
 
-        icon("logo") { w: 22, h: 22, color: theme.primary }
-        text("Tessera") { w: 62, size: 14.5, weight: bold, color: theme.text }
-        badge("v0.1") { w: 50, h: 21, size: 10.5, dot: true, bg: theme.primary_dim, color: theme.primary }
+        icon("logo") { w: 20, h: 20, color: theme.primary }
+        text("Tessera") { w: 58, size: 14, weight: bold, color: theme.text }
+        badge("v0.2") { w: 46, h: 20, size: 10, dot: true, bg: theme.primary_dim, color: theme.primary }
 
         spacer()
 
         // Fiziksel yayla kayan aktif göstergeli sekmeler (`pill` veya `underline`)
         segmented {
-            h: 36, radius: 10, padding: (3, 3), gap: 3, align: center
+            h: 34, radius: 10, padding: (3, 3), gap: 2, align: center
             motion: app.tab_motion
             button("Bileşenler") {
-                w: 88, h: 30, padding: (0, 0), radius: 7, size: 12.2
+                w: 78, h: 28, padding: (0, 0), radius: 7, size: 11.8
                 color: theme.text_muted
                 active: app.page == 0
                 active_style { color: theme.text }
@@ -36,15 +36,15 @@ window("Tessera Showcase") {
                 on_click: app.set_page(0)
             }
             button("Animasyon") {
-                w: 92, h: 30, padding: (0, 0), radius: 7, size: 12.2
+                w: 82, h: 28, padding: (0, 0), radius: 7, size: 11.8
                 color: theme.text_muted
                 active: app.page == 1
                 active_style { color: theme.text }
                 hover { color: theme.text }
                 on_click: app.set_page(1)
             }
-            button("Form & Girdi") {
-                w: 98, h: 30, padding: (0, 0), radius: 7, size: 12.2
+            button("Formlar") {
+                w: 70, h: 28, padding: (0, 0), radius: 7, size: 11.8
                 color: theme.text_muted
                 active: app.page == 2
                 active_style { color: theme.text }
@@ -52,7 +52,7 @@ window("Tessera Showcase") {
                 on_click: app.set_page(2)
             }
             button("Katmanlar") {
-                w: 88, h: 30, padding: (0, 0), radius: 7, size: 12.2
+                w: 78, h: 28, padding: (0, 0), radius: 7, size: 11.8
                 color: theme.text_muted
                 active: app.page == 3
                 active_style { color: theme.text }
@@ -60,15 +60,15 @@ window("Tessera Showcase") {
                 on_click: app.set_page(3)
             }
             button("Editör") {
-                w: 76, h: 30, padding: (0, 0), radius: 7, size: 12.0
+                w: 62, h: 28, padding: (0, 0), radius: 7, size: 11.8
                 color: theme.text_muted
                 active: app.page == 4
                 active_style { color: theme.text }
                 hover { color: theme.text }
                 on_click: app.set_page(4)
             }
-            button("Stüdyo & Motor") {
-                w: 112, h: 30, padding: (0, 0), radius: 7, size: 12.0
+            button("Stüdyo") {
+                w: 66, h: 28, padding: (0, 0), radius: 7, size: 11.8
                 color: theme.text_muted
                 active: app.page == 5
                 active_style { color: theme.text }
@@ -81,37 +81,37 @@ window("Tessera Showcase") {
 
         // 5 Pastel Tema Seçici (Parlak Pastel Ailesi + Soft Dark Seçeneği)
         row {
-            h: 32, bg: theme.void, border: (1, theme.border), radius: 16, padding: (6, 4), gap: 5, align: center
+            h: 30, bg: theme.void, border: (1, theme.border), radius: 15, padding: (5, 4), gap: 4, align: center
             swatch(#6D7AF2) {
-                w: 18, h: 18, radius: 9
+                w: 16, h: 16, radius: 8
                 active: app.theme_id == 0
                 active_style { border_color: theme.text, border_width: 2 }
                 tooltip: "Pastel Atelier (Parlak)"
                 on_click: app.set_theme(0)
             }
             swatch(#DC668A) {
-                w: 18, h: 18, radius: 9
+                w: 16, h: 16, radius: 8
                 active: app.theme_id == 1
                 active_style { border_color: theme.text, border_width: 2 }
                 tooltip: "Blossom Cream (Parlak)"
                 on_click: app.set_theme(1)
             }
             swatch(#2A9A87) {
-                w: 18, h: 18, radius: 9
+                w: 16, h: 16, radius: 8
                 active: app.theme_id == 2
                 active_style { border_color: theme.text, border_width: 2 }
                 tooltip: "Matcha Mist (Parlak)"
                 on_click: app.set_theme(2)
             }
             swatch(#6FA8FF) {
-                w: 18, h: 18, radius: 9
+                w: 16, h: 16, radius: 8
                 active: app.theme_id == 3
                 active_style { border_color: theme.text, border_width: 2 }
                 tooltip: "Sky Seed (Tek Renkten)"
                 on_click: app.set_theme(3)
             }
             swatch(#25283B) {
-                w: 18, h: 18, radius: 9
+                w: 16, h: 16, radius: 8
                 active: app.theme_id == 4
                 active_style { border_color: theme.primary, border_width: 2 }
                 tooltip: "Velvet Dusk (Pastel Koyu)"
@@ -121,20 +121,20 @@ window("Tessera Showcase") {
 
         // Pencere Kontrolleri
         row {
-            h: 52, gap: 2, align: center
+            h: 52, gap: 1, align: center
             icon_button("minimize") {
-                w: 36, h: 32, radius: 7, tooltip: "Simge Durumuna Küçült"
+                w: 32, h: 30, radius: 7, tooltip: "Simge Durumuna Küçült"
                 hover { bg: theme.hover, color: theme.text }
                 on_click: app.win_minimize()
             }
             icon_button("maximize") {
-                w: 36, h: 32, radius: 7, tooltip: "Tam Ekran / Geri Al"
+                w: 32, h: 30, radius: 7, tooltip: "Tam Ekran / Geri Al"
                 window_button: maximize
                 hover { bg: theme.hover, color: theme.text }
                 on_click: app.win_maximize()
             }
             icon_button("close") {
-                w: 36, h: 32, radius: 7, tooltip: "Kapat"
+                w: 32, h: 30, radius: 7, tooltip: "Kapat"
                 hover { bg: theme.danger, color: #FFFFFF }
                 on_click: app.win_close()
             }
@@ -290,7 +290,7 @@ window("Tessera Showcase") {
 
                                 divider()
 
-                                checkbox(app.chk_a) { label: "Draw — çizilerek dolan tik", motion: "draw", on_change: app.set_chk_a(value) }
+                                checkbox(app.chk_a) { label: "Draw — varsayılan çizilerek dolan tik", on_change: app.set_chk_a(value) }
                                 checkbox(app.chk_b) { label: "Pop — sıçrayarak açılan kutu", motion: "pop", on_change: app.set_chk_b(value) }
                                 checkbox(app.chk_c) { label: "Fill — merkezden mürekkep dolgu", motion: "fill", on_change: app.set_chk_c(value) }
 
@@ -370,15 +370,15 @@ window("Tessera Showcase") {
                     row {
                         gap: 18
 
-                        // Bütünleşik Yaylı Akordeonlar (Dönen Chevron + Sıfır Kopuk Boşluk)
+                        // Bütünleşik Yaylı Akordeonlar (Otomatik Doğal Yükseklik + Ebeveyn Panel Yeniden Boyutlanma)
                         col {
                             grow: 1, bg: theme.panel, border: (1, theme.border), radius: 14, padding: (22, 20), gap: 12, highlight: 0.09, enter: true
                             text("Yaylı Açılır Paneller (Smooth Accordion)") { size: 15, weight: bold, color: theme.text }
 
                             col {
-                                bg: theme.surface, border: (1, theme.border), radius: 10, clip: true, highlight: 0.06
+                                bg: theme.surface, border: (1, theme.border), radius: 10, padding: (1, 1), highlight: 0.06
                                 row {
-                                    h: 40, padding: (14, 0), align: center
+                                    h: 40, padding: (14, 0), radius: 9, align: center
                                     hover { bg: theme.hover }
                                     on_click: app.toggle_acc(0)
                                     text("1. Yay Fiziği Neden Easing'den Daha Doğal?") { grow: 1, size: 13, weight: bold, color: theme.text }
@@ -386,29 +386,36 @@ window("Tessera Showcase") {
                                 }
                                 col {
                                     smooth_h: true
-                                    h: app.acc0_h
-                                    bg: theme.void, padding: (14, 12), gap: 6, clip: true
-                                    text("Yay fiziği yarı yolda yön değiştirdiğinde hızını (momentum) korur; kesinti veya sıçrama yapmaz. Apple ve Linear arayüzlerinin akıcı hissetmesinin sırrı budur.") {
-                                        size: 12, color: theme.text_soft, wrap: true
+                                    expanded: app.acc0_open
+                                    radius: (0, 0, 9, 9)
+                                    bg: theme.void, padding: (14, 12), gap: 8, clip: true
+                                    divider()
+                                    text("Yay fiziği yarı yolda yön değiştirdiğinde hızını (momentum) korur; kesinti veya sıçrama yapmaz. İçerik yüksekliği pencere genişliğine göre otomatik ölçülür ve yayla açılır.") {
+                                        size: 12.2, color: theme.text_soft, wrap: true
                                     }
                                 }
                             }
 
                             col {
-                                bg: theme.surface, border: (1, theme.border), radius: 10, clip: true, highlight: 0.06
+                                bg: theme.surface, border: (1, theme.border), radius: 10, padding: (1, 1), highlight: 0.06
                                 row {
-                                    h: 40, padding: (14, 0), align: center
+                                    h: 40, padding: (14, 0), radius: 9, align: center
                                     hover { bg: theme.hover }
                                     on_click: app.toggle_acc(1)
-                                    text("2. Özel WGSL Shader & Pastel Yüzeyler") { grow: 1, size: 13, weight: bold, color: theme.text }
+                                    text("2. Özel WGSL Shader & Dinamik Ebeveyn Boyutlandırma") { grow: 1, size: 13, weight: bold, color: theme.text }
                                     icon(app.acc1_icon) { w: 20, h: 20, color: theme.text_soft }
                                 }
                                 col {
                                     smooth_h: true
-                                    h: app.acc1_h
-                                    bg: theme.void, padding: (14, 12), gap: 6, clip: true
-                                    text("Her bileşene shader(\"dosya.wgsl\") bloğu ekleyerek doğrudan GPU fragment efektleri bağlayabilirsin.") {
-                                        size: 12, color: theme.text_soft, wrap: true
+                                    expanded: app.acc1_open
+                                    radius: (0, 0, 9, 9)
+                                    bg: theme.void, padding: (14, 12), gap: 8, clip: true
+                                    divider()
+                                    text("Her bileşene shader(\"dosya.wgsl\") bloğu ekleyerek doğrudan GPU fragment efektleri bağlayabilirsin. İkinci panel açılıp mevcut kart yüksekliğini aştığında ebeveyn panel ve satır yay fiziğiyle otomatik büyür.") {
+                                        size: 12.2, color: theme.text_soft, wrap: true
+                                    }
+                                    text("Dinamik ölçüm sayesinde geniş ekranlarda gereksiz boşluk kalmaz, dar pencerelerde ise metin hiçbir zaman kesilmez.") {
+                                        size: 12.0, color: theme.text_muted, wrap: true
                                     }
                                 }
                             }
@@ -457,15 +464,6 @@ window("Tessera Showcase") {
                 // SAYFA 2: FORM & GİRDİ (Select, Stepper, TextArea, Chip, Kbd, Callout, Skeleton)
                 // =================================================
                 if(app.page == 2) {
-                    if(app.callout_visible) {
-                        callout("Parlak Pastel Form & Girdi Bileşenleri") {
-                            variant: "info"
-                            description: "Aranabilir açılır liste, sayısal stepper, çok satırlı metin alanı, kısayol etiketleri ve iskelet yükleyiciler tek dilde."
-                            dismissible: true
-                            on_close: app.dismiss_callout()
-                        }
-                    }
-
                     row {
                         gap: 18
                         col {
@@ -623,7 +621,7 @@ window("Tessera Showcase") {
                             col {
                                 gap: 4
                                 text("Pencere Border & Windows 11 DWM Kontrolü") { size: 15.5, weight: bold, color: theme.text }
-                                text("Tessera pencerenin kenarlığını, köşe yuvarlatmasını ve DWM özelliklerini anlık yönetir.") { size: 12.5, color: theme.text_soft }
+                                text("Tessera pencerenin kenarlığını, köşe yuvarlatmasını ve DWM özelliklerini anlık yönetir.") { size: 12.5, color: theme.text_soft, wrap: true }
                             }
 
                             col {
@@ -685,6 +683,12 @@ window("Tessera Showcase") {
                             divider()
 
                             text("Toast Bildirim Testi") { size: 12, weight: bold, color: theme.text_muted }
+                            row {
+                                h: 30, gap: 6
+                                button("Sağ Alt") { grow: 1, h: 30, radius: 8, size: 11.5, active: app.toast_pos == 0, active_style { bg: theme.primary_dim, border_color: theme.primary_border, color: theme.primary }, on_click: app.set_toast_pos(0) }
+                                button("Sağ Üst") { grow: 1, h: 30, radius: 8, size: 11.5, active: app.toast_pos == 1, active_style { bg: theme.primary_dim, border_color: theme.primary_border, color: theme.primary }, on_click: app.set_toast_pos(1) }
+                                button("Alt Orta") { grow: 1, h: 30, radius: 8, size: 11.5, active: app.toast_pos == 2, active_style { bg: theme.primary_dim, border_color: theme.primary_border, color: theme.primary }, on_click: app.set_toast_pos(2) }
+                            }
                             grid {
                                 cols: 2, gap: 8, row_h: 36
                                 button("Başarı Toast") { h: 36, radius: 9, color: theme.ok, on_click: app.toast("ok", "Değişiklikler başarıyla kaydedildi.") }
@@ -700,16 +704,17 @@ window("Tessera Showcase") {
                 // =================================================
                 if(app.page == 4) {
                     col {
-                        h: 642
+                        h: app.workspace_h
                         bg: theme.panel
                         border: (1, theme.border)
                         radius: 14
-                        clip: true
+                        padding: (1, 1)
 
                         // Üst editör araç çubuğu: Breadcrumb + Ctrl+K Komut Paleti tetikleyici
                         row {
                             h: 42
                             bg: theme.surface
+                            radius: (13, 13, 0, 0)
                             padding: (12, 0)
                             gap: 10
                             align: center
@@ -813,6 +818,7 @@ window("Tessera Showcase") {
 
                         // Editör alt durum çubuğu (Status Bar)
                         status_bar {
+                            radius: (0, 0, 13, 13)
                             icon("check_circle") { w: 15, h: 15, color: theme.ok }
                             text("0 Hata, 0 Uyarı") { size: 11.2, color: theme.text_soft }
                             text("·") { size: 11, color: theme.text_muted }
@@ -828,7 +834,7 @@ window("Tessera Showcase") {
                 // =================================================
                 if(app.page == 5) {
                     col {
-                        h: 646
+                        h: app.workspace_h
                         gap: 12
 
                         // Üst Stüdyo Alanı: Sol Toolbar + Orta Canlı GPU Tuval + Sağ Inspector (ColorPicker + PropertyGrid + LayerList)
@@ -1018,15 +1024,17 @@ window("Tessera Showcase") {
         }
 
         // =====================================================
-        // TOAST BİLDİRİM KAPSÜLÜ (Alt-orta yüzen kapsül + GPU dairesel geri sayım halkası)
+        // TOAST BİLDİRİM KAPSÜLÜ (Varsayılan Sağ Alt; Sağ Üst / Alt Orta seçilebilir)
         // =====================================================
         col {
-            anchor: bottom_center
-            offset: (0, -20)
-            w: 392, h: 168
+            anchor: app.toast_anchor
+            offset: app.toast_offset
+            w: 368, h: 168
             gap: 10
 
-            spacer()
+            if(app.toast_pos != 1) {
+                spacer()
+            }
 
             each(app.toasts) {
                 row {

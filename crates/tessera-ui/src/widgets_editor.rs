@@ -1,7 +1,7 @@
 //! File explorer & code editor widget helpers:
 //! `split_pane`, `tree_view`, `breadcrumb`, `table`, `tabs`, `command_palette`, `code_view`.
 
-use tessera_core::{Color, Point, Rect, Shadow, Size, TextMeasurer};
+use tessera_core::{Border, Color, Point, Rect, Shadow, Size, TextMeasurer};
 use tessera_render::{FontKind, Painter};
 use tessera_theme::Theme;
 
@@ -119,8 +119,8 @@ pub fn tree_view_hit_test(
         return None;
     }
     let item = &items[idx as usize];
-    let chevron_right_x = rect.x + 10.0 + item.depth as f32 * 16.0 + 18.0;
-    let is_toggle = item.is_dir && pos.x <= chevron_right_x + 14.0;
+    // Clicking anywhere on a directory row toggles expand/collapse instead of opening it as a file.
+    let is_toggle = item.is_dir;
     Some((item.id.clone(), is_toggle))
 }
 
@@ -415,11 +415,11 @@ pub fn draw_table(
     let check_w = if multi_select { 30.0 } else { 0.0 };
     let widths = compute_table_col_widths(columns, (inner.width - check_w).max(80.0));
 
-    // Sticky pastel header
+    // Sticky pastel header with rounded top corners matching table radius
     let hdr = Rect::new(inner.x, inner.y, inner.width, TABLE_HEADER_H);
     painter.fill_rounded(
         hdr,
-        0.0,
+        tessera_core::CornerRadius::new(9.0, 9.0, 0.0, 0.0),
         (if theme.is_dark {
             p.bg_surface
         } else {
@@ -562,12 +562,52 @@ pub fn draw_table(
     }
     painter.pop_clip();
     painter.pop_clip();
+    painter.stroke_rounded(rect, 10.0, Border::new(1.0, p.border_subtle.mul_alpha(alpha)));
 }
 
 pub enum TabsHit {
     Select(String),
     Close(String),
     Add,
+}
+
+fn tab_width(tab: &TabItem, measurer: &dyn TextMeasurer) -> f32 {
+    let close_w = if tab.closable { 20.0 } else { 0.0 };
+    let tw = measurer.measure_width(FontKind::Bold, &tab.label, 12.0);
+    (tw + close_w + 38.0).clamp(92.0, 206.0)
+}
+
+fn tab_accent_color(tab: &TabItem, theme: &Theme) -> Color {
+    let p = &theme.palette;
+    let id = tab.label.to_ascii_lowercase();
+    if id.ends_with(".rs") {
+        p.accent_peach
+    } else if id.ends_with(".tess") {
+        p.accent
+    } else if id.ends_with(".toml") || id.ends_with(".json") {
+        p.accent_mint
+    } else if id.ends_with(".wgsl") {
+        p.accent_secondary
+    } else {
+        p.accent_sky
+    }
+}
+
+/// Computes the container-local `(left, right)` X span for the active tab (for spring sliding pill).
+pub fn tabs_active_span(
+    items: &[TabItem],
+    active_id: &str,
+    measurer: &dyn TextMeasurer,
+) -> Option<(f32, f32)> {
+    let mut x = 8.0f32;
+    for tab in items {
+        let w = tab_width(tab, measurer);
+        if tab.id == active_id {
+            return Some((x, x + w));
+        }
+        x += w + 5.0;
+    }
+    None
 }
 
 /// Hit-tests a click on a closable `Tabs` strip.
@@ -581,23 +621,22 @@ pub fn tabs_hit_test(
     if !rect.contains(pos) {
         return None;
     }
-    let mut x = rect.x + 6.0;
+    let mut x = rect.x + 8.0;
+    let tab_h = (rect.height - 10.0).max(24.0);
+    let tab_y = rect.y + (rect.height - tab_h) * 0.5;
     for tab in items {
-        let icon_w = if tab.icon.is_some() { 18.0 } else { 0.0 };
-        let close_w = if tab.closable { 20.0 } else { 0.0 };
-        let tw = measurer.measure_width(FontKind::Regular, &tab.label, 12.0);
-        let tab_w = (tw + icon_w + close_w + 22.0).clamp(84.0, 196.0);
-        let tr = Rect::new(x, rect.y + 4.0, tab_w, (rect.height - 4.0).max(20.0));
+        let tab_w = tab_width(tab, measurer);
+        let tr = Rect::new(x, tab_y, tab_w, tab_h);
         if tr.contains(pos) {
             if tab.closable && pos.x >= tr.right() - 22.0 {
                 return Some(TabsHit::Close(tab.id.clone()));
             }
             return Some(TabsHit::Select(tab.id.clone()));
         }
-        x += tab_w + 3.0;
+        x += tab_w + 5.0;
     }
     if addable {
-        let add_r = Rect::new(x + 2.0, rect.center().y - 11.0, 24.0, 22.0);
+        let add_r = Rect::new(x + 2.0, rect.center().y - 12.0, 24.0, 24.0);
         if add_r.contains(pos) {
             return Some(TabsHit::Add);
         }
@@ -605,7 +644,8 @@ pub fn tabs_hit_test(
     None
 }
 
-/// Renders a closable pastel `Tabs` strip with active top accent stripe, dirty dot, and `+` button.
+/// Renders a creative, floating pastel capsule `Tabs` strip with an elastic spring sliding backdrop,
+/// language-colored indicator pips, warm dirty dots, and tactile circular close & `+` buttons.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_tabs(
     painter: &mut Painter<'_>,
@@ -613,21 +653,18 @@ pub fn draw_tabs(
     active_id: &str,
     items: &[TabItem],
     addable: bool,
+    indicator: Option<(f32, f32)>,
     cursor: Point,
     theme: &Theme,
     alpha: f32,
 ) {
     let p = &theme.palette;
-    painter.fill_rounded(
-        rect,
-        0.0,
-        (if theme.is_dark {
-            p.bg_base
-        } else {
-            p.bg_base.lerp(p.bg_surface, 0.35)
-        })
-        .mul_alpha(alpha),
-    );
+    let rail_bg = if theme.is_dark {
+        p.bg_base.lerp(p.bg_surface, 0.35)
+    } else {
+        p.bg_base.lerp(p.bg_surface, 0.55)
+    };
+    painter.fill_rounded(rect, 0.0, rail_bg.mul_alpha(alpha));
     painter.fill_rounded(
         Rect::new(rect.x, rect.bottom() - 1.0, rect.width, 1.0),
         0.0,
@@ -635,70 +672,99 @@ pub fn draw_tabs(
     );
 
     painter.push_clip(rect);
-    let mut x = rect.x + 6.0;
+
+    let tab_h = (rect.height - 10.0).max(24.0);
+    let tab_y = rect.y + (rect.height - tab_h) * 0.5;
+
+    let mut tab_rects: Vec<(Rect, Color)> = Vec::with_capacity(items.len());
+    let mut x = rect.x + 8.0;
+    let mut active_color = p.accent;
+    let mut fallback_span: Option<(f32, f32)> = None;
     for tab in items {
-        let is_active = tab.id == active_id;
-        let icon_w = if tab.icon.is_some() { 18.0 } else { 0.0 };
         let close_w = if tab.closable { 20.0 } else { 0.0 };
-        let fk = if is_active {
-            FontKind::Bold
+        let tw = painter.measure_text(&tab.label, 12.0, FontKind::Bold);
+        let tab_w = (tw + close_w + 38.0).clamp(92.0, 206.0);
+        let tr = Rect::new(x, tab_y, tab_w, tab_h);
+        let accent = tab_accent_color(tab, theme);
+        if tab.id == active_id {
+            active_color = accent;
+            fallback_span = Some((x - rect.x, x - rect.x + tab_w));
+        }
+        tab_rects.push((tr, accent));
+        x += tab_w + 5.0;
+    }
+
+    // 1. Elastic spring-animated floating capsule behind the active tab
+    if let Some((sl, sr)) = indicator.or(fallback_span) {
+        let pill = Rect::new(rect.x + sl, tab_y, (sr - sl).max(40.0), tab_h);
+        let pill_bg = if theme.is_dark {
+            p.bg_elevated.lerp(active_color, 0.09)
         } else {
-            FontKind::Regular
+            p.bg_elevated
         };
-        let tw = painter.measure_text(&tab.label, 12.0, fk);
-        let tab_w = (tw + icon_w + close_w + 22.0).clamp(84.0, 196.0);
-        let tr = Rect::new(x, rect.y + 4.0, tab_w, (rect.height - 4.0).max(20.0));
+        painter.shadow(
+            pill,
+            10.0,
+            Shadow::elevation(
+                10.0,
+                2.0,
+                Color::BLACK.with_alpha((if theme.is_dark { 0.28 } else { 0.08 }) * alpha),
+            ),
+        );
+        painter
+            .quad(pill)
+            .fill(pill_bg.mul_alpha(alpha))
+            .border(1.1, active_color.with_alpha((if theme.is_dark { 0.44 } else { 0.36 }) * alpha))
+            .radius(10.0)
+            .draw();
+        let notch_w = (pill.width * 0.34).clamp(18.0, 44.0);
+        painter.fill_rounded(
+            Rect::new(pill.center().x - notch_w * 0.5, pill.bottom() - 2.6, notch_w, 2.2),
+            1.1,
+            active_color.mul_alpha(0.92 * alpha),
+        );
+    }
+
+    // 2. Tab labels, file-type color dots, hover pills, and circular close buttons
+    for (tab, (tr, accent)) in items.iter().zip(tab_rects.iter()) {
+        let is_active = tab.id == active_id;
         let is_hov = tr.contains(cursor);
+        let close_w = if tab.closable { 20.0 } else { 0.0 };
 
-        if is_active {
-            painter
-                .quad(tr)
-                .fill(p.bg_elevated.mul_alpha(alpha))
-                .border(1.0, p.border_subtle.mul_alpha(alpha))
-                .radius(tessera_core::CornerRadius::new(8.0, 8.0, 0.0, 0.0))
-                .draw();
-            // Cover bottom border seamlessly + draw crisp pastel top accent bar
-            painter.fill_rounded(
-                Rect::new(tr.x + 1.0, tr.bottom() - 1.5, tr.width - 2.0, 2.5),
-                0.0,
-                p.bg_elevated.mul_alpha(alpha),
-            );
-            painter.fill_rounded(
-                Rect::new(tr.x + 8.0, tr.y, (tr.width - 16.0).max(12.0), 2.2),
-                1.1,
-                p.accent.mul_alpha(alpha),
-            );
-        } else if is_hov {
-            painter.fill_rounded(
-                Rect::new(tr.x, tr.y + 1.0, tr.width, tr.height - 4.0),
-                7.0,
-                p.bg_hover.with_alpha(0.7 * alpha),
-            );
+        if !is_active && is_hov {
+            painter.fill_rounded(*tr, 10.0, p.bg_hover.with_alpha(0.65 * alpha));
         }
 
-        let mut tx = tr.x + 10.0;
         let cy = tr.center().y;
-        if let Some(ic) = &tab.icon {
-            draw_named_icon(
-                painter,
-                ic,
-                Point::new(tx + 5.0, cy),
-                (if is_active { p.accent } else { p.text_muted }).mul_alpha(alpha),
+        let dot_c = Point::new(tr.x + 14.0, cy);
+        if is_active {
+            painter.fill_rounded(
+                Rect::new(dot_c.x - 5.5, dot_c.y - 5.5, 11.0, 11.0),
+                5.5,
+                accent.with_alpha(0.22 * alpha),
             );
-            tx += 18.0;
         }
-        let max_lbl_w = (tr.right() - tx - close_w - 6.0).max(20.0);
+        painter.fill_rounded(
+            Rect::new(dot_c.x - 3.0, dot_c.y - 3.0, 6.0, 6.0),
+            3.0,
+            (if is_active { *accent } else { accent.with_alpha(0.72) }).mul_alpha(alpha),
+        );
+
+        let tx = tr.x + 24.0;
+        let max_lbl_w = (tr.right() - tx - close_w - 4.0).max(20.0);
         painter.text_left_center(
             &tab.label,
             Rect::new(tx, tr.y, max_lbl_w, tr.height),
             12.0,
             (if is_active {
                 p.text_primary
+            } else if is_hov {
+                p.text_primary.lerp(p.text_secondary, 0.3)
             } else {
                 p.text_secondary
             })
             .mul_alpha(alpha),
-            fk,
+            if is_active { FontKind::Bold } else { FontKind::Regular },
         );
 
         if tab.closable {
@@ -713,20 +779,44 @@ pub fn draw_tabs(
                 );
             } else if is_active || is_hov {
                 if close_hov {
-                    painter.fill_rounded(close_box, 8.0, p.bg_active.mul_alpha(alpha));
+                    painter.fill_rounded(close_box, 8.0, p.danger.with_alpha(0.18 * alpha));
                 }
-                draw_named_icon(painter, "clear", cc, p.text_muted.mul_alpha(alpha));
+                draw_named_icon(
+                    painter,
+                    "clear",
+                    cc,
+                    (if close_hov { p.danger } else { p.text_muted }).mul_alpha(alpha),
+                );
             }
         }
-        x += tab_w + 3.0;
     }
 
     if addable {
-        let add_r = Rect::new(x + 2.0, rect.center().y - 11.0, 24.0, 22.0);
-        if add_r.contains(cursor) {
-            painter.fill_rounded(add_r, 6.0, p.bg_hover.mul_alpha(alpha));
-        }
-        draw_named_icon(painter, "plus", add_r.center(), p.text_secondary.mul_alpha(alpha));
+        let add_r = Rect::new(x + 2.0, rect.center().y - 12.0, 24.0, 24.0);
+        let add_hov = add_r.contains(cursor);
+        painter
+            .quad(add_r)
+            .fill(if add_hov {
+                p.accent.with_alpha(0.16 * alpha)
+            } else {
+                p.bg_elevated.with_alpha(0.55 * alpha)
+            })
+            .border(
+                1.0,
+                if add_hov {
+                    p.accent.with_alpha(0.42 * alpha)
+                } else {
+                    p.border_subtle.mul_alpha(alpha)
+                },
+            )
+            .radius(12.0)
+            .draw();
+        draw_named_icon(
+            painter,
+            "plus",
+            add_r.center(),
+            (if add_hov { p.accent } else { p.text_secondary }).mul_alpha(alpha),
+        );
     }
     painter.pop_clip();
 }
@@ -1043,7 +1133,7 @@ pub fn draw_code_view(
     let gutter_w = 46.0;
     painter.fill_rounded(
         Rect::new(inner.x, inner.y, gutter_w, inner.height),
-        0.0,
+        tessera_core::CornerRadius::new(9.0, 0.0, 0.0, 9.0),
         gutter_bg.mul_alpha(alpha),
     );
     painter.fill_rounded(
@@ -1111,6 +1201,18 @@ pub fn draw_code_view(
     }
 
     painter.pop_clip();
+    painter.stroke_rounded(
+        rect,
+        10.0,
+        Border::new(
+            1.0,
+            if focused {
+                p.accent.with_alpha(0.65 * alpha)
+            } else {
+                p.border_subtle.mul_alpha(alpha)
+            },
+        ),
+    );
 }
 
 #[allow(clippy::too_many_arguments)]

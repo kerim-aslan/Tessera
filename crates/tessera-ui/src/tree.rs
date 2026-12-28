@@ -92,6 +92,8 @@ pub struct LayoutStyle {
     pub scrollable: bool,
     pub draggable: Option<bool>,
     pub smooth_h: bool,
+    /// Optional open/closed state for `smooth_h` accordion panels that auto-measure their natural height.
+    pub smooth_expanded: Option<bool>,
     /// When `true` (e.g. `modal: true` or `blocks_pointer: true`), stops pointer & scroll hit-testing
     /// from reaching siblings rendered underneath.
     pub blocks_pointer: bool,
@@ -119,6 +121,7 @@ impl Default for LayoutStyle {
             scrollable: false,
             draggable: None,
             smooth_h: false,
+            smooth_expanded: None,
             blocks_pointer: false,
             window_role: None,
         }
@@ -297,12 +300,33 @@ pub struct LayerItem {
     pub icon: Option<String>,
 }
 
+/// Keyframe interpolation / marker shape for `timeline` tracks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum KeyframeKind {
+    /// Linear keyframe (diamond marker).
+    #[default]
+    Diamond,
+    /// Smooth / ease keyframe (circle marker).
+    Circle,
+    /// Hold / step keyframe (square marker).
+    Square,
+    /// Spring / bounce keyframe (triangle marker).
+    Triangle,
+}
+
+/// Single keyframe point on a `TimelineTrack`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct KeyframePoint {
+    pub frame: f32,
+    pub kind: KeyframeKind,
+}
+
 /// Track entry for `timeline` keyframe editor.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TimelineTrack {
     pub name: String,
     pub color: Color,
-    pub keyframes: Vec<f32>,
+    pub keyframes: Vec<KeyframePoint>,
 }
 
 /// Tool button entry for `toolbar` tool palettes.
@@ -940,7 +964,9 @@ impl UiTree {
             WidgetKind::Toggle { .. } | WidgetKind::Checkbox { .. } | WidgetKind::Radio { .. } => {
                 ControlAnim::boolean()
             }
-            WidgetKind::Segmented => ControlAnim::segmented(),
+            WidgetKind::Segmented | WidgetKind::Tabs { .. } | WidgetKind::Toolbar { .. } => {
+                ControlAnim::segmented()
+            }
             WidgetKind::Scroll => ControlAnim::scroll(),
             WidgetKind::Select { .. }
             | WidgetKind::Popover { .. }

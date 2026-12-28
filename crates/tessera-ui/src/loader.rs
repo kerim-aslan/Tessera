@@ -16,10 +16,10 @@ use tessera_render::FontKind;
 
 use crate::anim_state::ControlAnim;
 use crate::tree::{
-    AlignKind, AnchorKind, BindingTarget, CommandItem, CrumbItem, LayerItem, LayoutStyle, LogEntry,
-    MenuItem, NodeId, PropBinding, ScopeId, SelectOption, ShaderSpec, StyleOverrides, TabItem,
-    TableColumn, TableRow, TimelineTrack, ToolItem, TreeItem, UiNode, UiTree, VisualStyle,
-    WidgetKind,
+    AlignKind, AnchorKind, BindingTarget, CommandItem, CrumbItem, KeyframeKind, KeyframePoint,
+    LayerItem, LayoutStyle, LogEntry, MenuItem, NodeId, PropBinding, ScopeId, SelectOption,
+    ShaderSpec, StyleOverrides, TabItem, TableColumn, TableRow, TimelineTrack, ToolItem, TreeItem,
+    UiNode, UiTree, VisualStyle, WidgetKind,
 };
 use crate::value::{parse_hex_color, Bindings, UiValue};
 use crate::widget::WidgetRegistry;
@@ -1365,6 +1365,7 @@ fn initial_widget(
             style.bg = th_color(bindings, "theme.void", Color::hex(0x11121A));
             style.border_color = th_color(bindings, "theme.primary", Color::hex(0xB4BEFE));
             style.fg = th_color(bindings, "theme.text_soft", Color::hex(0xA6ADC8));
+            style.motion = "draw".to_string();
             WidgetKind::Checkbox {
                 label: None,
                 checked: false,
@@ -1656,7 +1657,7 @@ fn initial_widget(
             }
         }
         "tabs" => {
-            layout.h = Some(36.0);
+            layout.h = Some(40.0);
             style.fg = th_color(bindings, "theme.text", Color::hex(0x1F2438));
             WidgetKind::Tabs {
                 active_id: String::new(),
@@ -2621,7 +2622,24 @@ fn apply_property(n: &mut UiNode, name: &str, v: &UiValue) {
                             .unwrap_or_default();
                         let keyframes = kf_str
                             .split(',')
-                            .filter_map(|s| s.trim().parse::<f32>().ok())
+                            .filter_map(|raw| {
+                                let part = raw.trim();
+                                if part.is_empty() {
+                                    return None;
+                                }
+                                let (frame_s, kind_s) = match part.split_once(':') {
+                                    Some((f, k)) => (f.trim(), k.trim().to_ascii_lowercase()),
+                                    None => (part, String::new()),
+                                };
+                                let frame = frame_s.parse::<f32>().ok()?;
+                                let kind = match kind_s.as_str() {
+                                    "circle" | "smooth" | "ease" | "bezier" => KeyframeKind::Circle,
+                                    "square" | "hold" | "step" => KeyframeKind::Square,
+                                    "triangle" | "spring" | "bounce" => KeyframeKind::Triangle,
+                                    _ => KeyframeKind::Diamond,
+                                };
+                                Some(KeyframePoint { frame, kind })
+                            })
                             .collect();
                         TimelineTrack {
                             name,
@@ -2651,8 +2669,14 @@ fn apply_property(n: &mut UiNode, name: &str, v: &UiValue) {
             }
         }
         "expanded" => {
+            let is_exp = v.as_bool();
             if let WidgetKind::PropertyGrid { expanded, .. } = &mut n.widget {
-                *expanded = v.as_bool();
+                *expanded = is_exp;
+            } else {
+                n.layout.smooth_expanded = Some(is_exp);
+                if n.layout.smooth_h && matches!(n.control_anim, ControlAnim::None) {
+                    n.control_anim = ControlAnim::smooth_height();
+                }
             }
         }
         "filter" => {

@@ -29,28 +29,32 @@ fn fs_main(in: ShaderInput) -> @location(0) vec4<f32> {
     let c2 = u.params2.rgb;
     let is_light = u.params0.x;
 
-    // Flowing watercolor silk ribbons (luminous pastel on light themes, velvety dusk on dark)
+    // Flowing watercolor silk ribbons (luminous pastel on light themes, velvety deep dusk on dark)
     let ribbon1 = sin(uv.x * 4.2 + t * 0.9 + sin(uv.y * 3.1 - t * 0.6)) * 0.5 + 0.5;
     let ribbon2 = cos(uv.y * 3.6 - t * 0.75 + sin(uv.x * 2.8 + t * 0.45)) * 0.5 + 0.5;
     let crest = pow(sin((uv.x * 2.4 - uv.y * 1.8) * 2.5 + t) * 0.5 + 0.5, 2.4);
 
-    let dark_col = mix(c1 * 0.24, c2 * 0.36, ribbon1 * 0.6 + ribbon2 * 0.4)
-        + mix(c1, c2, ribbon2) * crest * 0.32
-        + mix(c1, c2, 0.5) * spot;
-    let light_base = mix(vec3<f32>(0.97, 0.96, 0.99), mix(c1, c2, ribbon1), 0.30 + ribbon2 * 0.26);
-    let light_col = mix(light_base, mix(c1, c2, 1.0 - uv.x), crest * 0.26 + spot * 0.55);
+    // Calibrated in linear space for sRGB swapchain so Velvet Dusk stays deep and luminous
+    let dark_base = vec3<f32>(0.014, 0.016, 0.032);
+    let dark_col = dark_base
+        + mix(c1 * 0.055, c2 * 0.075, ribbon1 * 0.6 + ribbon2 * 0.4)
+        + mix(c1, c2, ribbon2) * crest * 0.11
+        + mix(c1, c2, 0.5) * spot * 0.24;
+    let light_base = mix(vec3<f32>(0.95, 0.94, 0.99), mix(c1, c2, ribbon1), 0.28 + ribbon2 * 0.24);
+    let light_col = mix(light_base, mix(c1, c2, 1.0 - uv.x), crest * 0.24 + spot * 0.50);
     var col = mix(dark_col, light_col, clamp(is_light, 0.0, 1.0));
 
     // Delicate geometric micro-grid shimmer
     let grid_px = abs(fract((in.local_px / max(u.scale, 1.0)) / 24.0) - 0.5);
     let grid_line = smoothstep(0.475, 0.5, max(grid_px.x, grid_px.y));
-    col += mix(c1, c2, uv.x) * grid_line * 0.06;
+    let dark_scale = mix(0.32, 1.0, clamp(is_light, 0.0, 1.0));
+    col += mix(c1, c2, uv.x) * grid_line * 0.055 * dark_scale;
 
     // Soft glass top sheen + luminous inner rim
-    let sheen = pow(max(1.0 - uv.y * 2.1, 0.0), 2.4) * 0.16;
+    let sheen = pow(max(1.0 - uv.y * 2.1, 0.0), 2.4) * mix(0.035, 0.14, clamp(is_light, 0.0, 1.0));
     col += vec3<f32>(sheen);
     let dist = tessera_sdf_dist(in);
-    let rim = smoothstep(-2.2 * u.scale, 0.0, dist) * 0.28;
+    let rim = smoothstep(-2.2 * u.scale, 0.0, dist) * mix(0.09, 0.24, clamp(is_light, 0.0, 1.0));
     col += mix(c1, c2, uv.x) * rim;
 
     return vec4<f32>(col, mask);
@@ -75,6 +79,9 @@ struct ShowcaseApp {
     tab_underline: bool,
     win_corner_mode: usize,
     win_border_w: f32,
+    is_maximized: bool,
+    workspace_h: f32,
+    toast_pos: usize, // 0 = bottom_right (default), 1 = top_right, 2 = bottom_center
     modal_open: bool,
     drawer_open: bool,
     popover_open: bool,
@@ -175,6 +182,9 @@ impl ShowcaseApp {
             tab_underline: false,
             win_corner_mode: 0,
             win_border_w: 1.0,
+            is_maximized: false,
+            workspace_h: 642.0,
+            toast_pos: 0,
             modal_open: false,
             drawer_open: false,
             popover_open: false,
@@ -362,10 +372,11 @@ impl ShowcaseApp {
             ],
         );
 
-        let tool = |id: &str, ic: &str, sc: &str, sep: bool| {
+        let tool = |id: &str, ic: &str, tip: &str, sc: &str, sep: bool| {
             let mut m = HashMap::new();
             m.insert("id".into(), UiValue::String(id.into()));
             m.insert("icon".into(), UiValue::String(ic.into()));
+            m.insert("tooltip".into(), UiValue::String(tip.into()));
             m.insert("shortcut".into(), UiValue::String(sc.into()));
             m.insert("separator".into(), UiValue::Bool(sep));
             m
@@ -373,16 +384,16 @@ impl ShowcaseApp {
         self.bindings.set_list(
             "app.studio_tools",
             vec![
-                tool("move", "move", "V", false),
-                tool("pencil", "pencil", "B", false),
-                tool("eraser", "eraser", "E", false),
-                tool("bucket", "bucket", "G", false),
-                tool("picker", "picker", "I", false),
-                tool("", "", "", true),
-                tool("rect", "rect", "R", false),
-                tool("line", "line", "L", false),
-                tool("mirror", "mirror", "M", false),
-                tool("grid", "grid", "H", false),
+                tool("move", "move", "Taşı", "V", false),
+                tool("pencil", "pencil", "Fırça", "B", false),
+                tool("eraser", "eraser", "Silgi", "E", false),
+                tool("bucket", "bucket", "Boya Kovası", "G", false),
+                tool("picker", "picker", "Damlalık", "I", false),
+                tool("", "", "", "", true),
+                tool("rect", "rect", "Dikdörtgen", "R", false),
+                tool("line", "line", "Çizgi", "L", false),
+                tool("mirror", "mirror", "Ayna Simetri", "M", false),
+                tool("grid", "grid", "Izgara", "H", false),
             ],
         );
 
@@ -396,9 +407,9 @@ impl ShowcaseApp {
         self.bindings.set_list(
             "app.timeline_tracks",
             vec![
-                trk("Konum X/Y", Color::hex(0x6D7AF2), "0, 28, 64, 112"),
-                trk("Ölçek Yay", Color::hex(0xDF6EA9), "12, 42, 86"),
-                trk("Pastel Opaklık", Color::hex(0x2FA378), "0, 42, 96, 120"),
+                trk("Konum X/Y", Color::hex(0x6D7AF2), "0:circle, 28:diamond, 64:circle, 112:triangle"),
+                trk("Ölçek Yay", Color::hex(0xDF6EA9), "12:triangle, 42:circle, 86:square"),
+                trk("Pastel Opaklık", Color::hex(0x2FA378), "0:square, 42:diamond, 96:circle, 120:square"),
             ],
         );
     }
@@ -430,12 +441,28 @@ impl ShowcaseApp {
         );
         b.set_num("app.win_corner_mode", self.win_corner_mode as f64);
         b.set_num("app.win_border_w", self.win_border_w as f64);
-        let win_r = match self.win_corner_mode {
-            0 => 10.0,
-            1 => 5.0,
-            _ => 0.0,
+        let corners = match self.win_corner_mode {
+            0 => WindowCorners::Round,
+            1 => WindowCorners::RoundSmall,
+            _ => WindowCorners::Square,
         };
-        b.set_num("app.win_radius", win_r);
+        let win_r = corners.logical_radius(self.is_maximized);
+        b.set_num("app.win_radius", win_r as f64);
+        b.set_num("app.workspace_h", self.workspace_h as f64);
+        b.set_num("app.toast_pos", self.toast_pos as f64);
+        let (toast_anchor, toast_off) = match self.toast_pos {
+            1 => ("top_right", (-20.0, 20.0)),
+            2 => ("bottom_center", (0.0, -20.0)),
+            _ => ("bottom_right", (-20.0, -20.0)),
+        };
+        b.set_str("app.toast_anchor", toast_anchor);
+        b.set(
+            "app.toast_offset",
+            UiValue::Tuple(vec![
+                UiValue::Number(toast_off.0),
+                UiValue::Number(toast_off.1),
+            ]),
+        );
         b.set_bool("app.modal_open", self.modal_open);
         b.set_bool("app.drawer_open", self.drawer_open);
         b.set_bool("app.popover_open", self.popover_open);
@@ -640,8 +667,8 @@ impl ShowcaseApp {
         b.set_bool("app.chk_c", self.chk_c);
         b.set_num("app.plan", self.plan as f64);
 
-        b.set_num("app.acc0_h", if self.acc_open[0] { 76.0 } else { 0.0 });
-        b.set_num("app.acc1_h", if self.acc_open[1] { 60.0 } else { 0.0 });
+        b.set_bool("app.acc0_open", self.acc_open[0]);
+        b.set_bool("app.acc1_open", self.acc_open[1]);
         b.set_str("app.acc0_icon", if self.acc_open[0] { "chevron_up" } else { "chevron_down" });
         b.set_str("app.acc1_icon", if self.acc_open[1] { "chevron_up" } else { "chevron_down" });
 
@@ -852,6 +879,17 @@ impl ShowcaseApp {
             "app.set_border_w" => {
                 if let Some(w) = act.arg_f32(0) {
                     self.win_border_w = w;
+                }
+            }
+            "app.set_toast_pos" => {
+                if let Some(p) = act.arg_usize(0) {
+                    self.toast_pos = p.min(2);
+                    let lbl = match self.toast_pos {
+                        1 => "Bildirim konumu: Sağ Üst",
+                        2 => "Bildirim konumu: Alt Orta",
+                        _ => "Bildirim konumu: Sağ Alt (Varsayılan)",
+                    };
+                    self.push_toast("info", lbl);
                 }
             }
             "app.open_modal" => self.modal_open = true,
@@ -1100,6 +1138,9 @@ impl ShowcaseApp {
         }
     }
     fn select_editor_file(&mut self, id: &str) {
+        if matches!(id, "crates" | "tessera-ui" | "tessera-theme") {
+            return;
+        }
         self.selected_file = id.to_string();
         self.active_tab = id.to_string();
         if !self.open_tabs.iter().any(|(tid, _, _)| tid == id) {
@@ -1168,21 +1209,22 @@ impl ShowcaseApp {
                 } else {
                     Color::hex(0xF6F6FC)
                 };
-                p.fill_rounded(vp, 0.0, bg);
+                let inner_vp = vp.inset(1.0);
+                p.fill_rounded(inner_vp, 12.0, bg);
                 let grid_col = if is_dark {
                     Color::hexa(0xCAD3F514)
                 } else {
                     Color::hexa(0x2B325216)
                 };
                 let step = 28.0;
-                let mut gx = vp.x + step;
-                while gx < vp.right() {
-                    p.line(Point::new(gx, vp.y), Point::new(gx, vp.bottom()), 1.0, grid_col);
+                let mut gx = inner_vp.x + step;
+                while gx < inner_vp.right() {
+                    p.line(Point::new(gx, inner_vp.y + 4.0), Point::new(gx, inner_vp.bottom() - 4.0), 1.0, grid_col);
                     gx += step;
                 }
-                let mut gy = vp.y + step;
-                while gy < vp.bottom() {
-                    p.line(Point::new(vp.x, gy), Point::new(vp.right(), gy), 1.0, grid_col);
+                let mut gy = inner_vp.y + step;
+                while gy < inner_vp.bottom() {
+                    p.line(Point::new(inner_vp.x + 4.0, gy), Point::new(inner_vp.right() - 4.0, gy), 1.0, grid_col);
                     gy += step;
                 }
                 let phase = (self.playhead / 120.0) * std::f32::consts::TAU;
@@ -1231,6 +1273,7 @@ impl ShowcaseApp {
                     text_soft,
                     FontKind::Mono,
                 );
+                p.stroke_rounded(vp, 13.0, Border::new(1.0, border));
                 return;
             }
             if slot != "spring_lab" {
@@ -1291,6 +1334,9 @@ impl ShowcaseApp {
         select_open: bool,
         ctx_open: bool,
         cmd_open: bool,
+        show_toast: bool,
+        acc1_open: bool,
+        win_border_w: Option<f32>,
         focus_tabs: usize,
     ) {
         let mut renderer =
@@ -1304,7 +1350,17 @@ impl ShowcaseApp {
         self.select_open_preview = select_open;
         self.ctx_open = ctx_open;
         self.cmd_open = cmd_open;
+        if acc1_open {
+            self.acc_open[1] = true;
+        }
+        if let Some(bw) = win_border_w {
+            self.win_border_w = bw;
+        }
         self.apply_theme_by_id(theme_id, None);
+        self.workspace_h = (height as f32 - 130.0).max(620.0);
+        if show_toast {
+            self.push_toast("ok", "Tessera Modülü #01 hazır!");
+        }
         if self.page == 1 {
             self.race_target = 0.68;
             for s in &mut self.race_springs {
@@ -1436,6 +1492,17 @@ impl TesseraApp for ShowcaseApp {
 
         let mut anim = false;
 
+        let now_max = ctx.window.is_maximized();
+        if now_max != self.is_maximized {
+            self.is_maximized = now_max;
+            self.bindings_dirty = true;
+        }
+        let target_ws_h = (ctx.size.height - 130.0).max(620.0);
+        if (target_ws_h - self.workspace_h).abs() > 1.0 {
+            self.workspace_h = target_ws_h;
+            self.bindings_dirty = true;
+        }
+
         // Auto-expire toasts
         let before = self.toasts.len();
         self.toasts.retain(|t| t.expires_at > self.elapsed);
@@ -1506,6 +1573,13 @@ fn main() {
         let select_open = args.iter().any(|a| a == "--select-open");
         let ctx_open = args.iter().any(|a| a == "--ctx-open");
         let cmd_open = args.iter().any(|a| a == "--cmd-open");
+        let show_toast = args.iter().any(|a| a == "--toast");
+        let acc1_open = args.iter().any(|a| a == "--acc1-open");
+        let win_border_w = args
+            .iter()
+            .position(|a| a == "--border-w")
+            .and_then(|i| args.get(i + 1))
+            .and_then(|s| s.parse::<f32>().ok());
 
         ShowcaseApp::new().render_headless_snapshot(
             &out_path,
@@ -1518,6 +1592,9 @@ fn main() {
             select_open,
             ctx_open,
             cmd_open,
+            show_toast,
+            acc1_open,
+            win_border_w,
             focus_tabs,
         );
         return;

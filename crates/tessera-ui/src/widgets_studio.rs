@@ -7,7 +7,7 @@ use tessera_render::{FontKind, Painter};
 use tessera_theme::Theme;
 
 use crate::icons::draw_named_icon;
-use crate::tree::{LayerItem, LogEntry, TimelineTrack, ToolItem};
+use crate::tree::{KeyframeKind, LayerItem, LogEntry, TimelineTrack, ToolItem};
 
 pub const LAYER_ROW_H: f32 = 34.0;
 pub const LOG_ROW_H: f32 = 21.5;
@@ -690,10 +690,10 @@ pub fn draw_timeline(
     let track_x = inner.x + label_w;
     let track_w = (inner.width - label_w - curve_w - 28.0).max(80.0);
 
-    // Header transport + tick ruler
+    // Header transport + tick ruler (rounded top corners so it never bleeds over card radius)
     painter.fill_rounded(
         Rect::new(inner.x, inner.y, inner.width, header_h),
-        0.0,
+        tessera_core::CornerRadius::new(11.0, 11.0, 0.0, 0.0),
         p.bg_base.with_alpha((if theme.is_dark { 0.55 } else { 0.58 }) * alpha),
     );
     painter.fill_rounded(
@@ -775,8 +775,16 @@ pub fn draw_timeline(
         );
         // Subtle span bar between first and last keyframe
         if tr.keyframes.len() >= 2 {
-            let k_min = tr.keyframes.iter().copied().fold(f32::INFINITY, f32::min);
-            let k_max = tr.keyframes.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            let k_min = tr
+                .keyframes
+                .iter()
+                .map(|k| k.frame)
+                .fold(f32::INFINITY, f32::min);
+            let k_max = tr
+                .keyframes
+                .iter()
+                .map(|k| k.frame)
+                .fold(f32::NEG_INFINITY, f32::max);
             let x0 = track_x + (k_min / dur).clamp(0.0, 1.0) * track_w;
             let x1 = track_x + (k_max / dur).clamp(0.0, 1.0) * track_w;
             painter.fill_rounded(
@@ -785,21 +793,71 @@ pub fn draw_timeline(
                 tr.color.with_alpha(0.24 * alpha),
             );
         }
-        // Diamond keyframes (drawn via crisp rotated-look small square/circle badge)
-        for &kf in &tr.keyframes {
-            let kx = track_x + (kf / dur).clamp(0.0, 1.0) * track_w;
+        // Typed keyframe markers: Diamond (linear), Circle (smooth/ease), Square (hold), Triangle (spring)
+        for kf in &tr.keyframes {
+            let kx = track_x + (kf.frame / dur).clamp(0.0, 1.0) * track_w;
             let ky = ly + lane_h * 0.5;
-            let active_kf = (kf - frame).abs() < 2.0;
-            let sz = if active_kf { 5.2 } else { 4.2 };
-            painter.line(Point::new(kx, ky - sz), Point::new(kx + sz, ky), 1.8, tr.color.mul_alpha(alpha));
-            painter.line(Point::new(kx + sz, ky), Point::new(kx, ky + sz), 1.8, tr.color.mul_alpha(alpha));
-            painter.line(Point::new(kx, ky + sz), Point::new(kx - sz, ky), 1.8, tr.color.mul_alpha(alpha));
-            painter.line(Point::new(kx - sz, ky), Point::new(kx, ky - sz), 1.8, tr.color.mul_alpha(alpha));
-            painter.fill_rounded(
-                Rect::new(kx - sz * 0.55, ky - sz * 0.55, sz * 1.1, sz * 1.1),
-                1.2,
-                if active_kf { Color::WHITE } else { tr.color }.mul_alpha(alpha),
-            );
+            let active_kf = (kf.frame - frame).abs() < 2.0;
+            let sz = if active_kf { 5.4 } else { 4.4 };
+            let col = tr.color.mul_alpha(alpha);
+            let core_col = if active_kf { Color::WHITE } else { tr.color }.mul_alpha(alpha);
+            if active_kf {
+                painter.fill_rounded(
+                    Rect::new(kx - sz - 2.5, ky - sz - 2.5, (sz + 2.5) * 2.0, (sz + 2.5) * 2.0),
+                    sz + 2.5,
+                    tr.color.with_alpha(0.24 * alpha),
+                );
+            }
+            match kf.kind {
+                KeyframeKind::Diamond => {
+                    painter.line(Point::new(kx, ky - sz), Point::new(kx + sz, ky), 1.8, col);
+                    painter.line(Point::new(kx + sz, ky), Point::new(kx, ky + sz), 1.8, col);
+                    painter.line(Point::new(kx, ky + sz), Point::new(kx - sz, ky), 1.8, col);
+                    painter.line(Point::new(kx - sz, ky), Point::new(kx, ky - sz), 1.8, col);
+                    painter.fill_rounded(
+                        Rect::new(kx - sz * 0.55, ky - sz * 0.55, sz * 1.1, sz * 1.1),
+                        1.2,
+                        core_col,
+                    );
+                }
+                KeyframeKind::Circle => {
+                    let r = sz * 0.95;
+                    painter
+                        .quad(Rect::new(kx - r, ky - r, r * 2.0, r * 2.0))
+                        .fill(if active_kf { Color::WHITE.mul_alpha(alpha) } else { p.bg_elevated.mul_alpha(alpha) })
+                        .border(1.85, col)
+                        .radius(r)
+                        .draw();
+                    let inner_r = (r * 0.42).max(1.5);
+                    painter.fill_rounded(
+                        Rect::new(kx - inner_r, ky - inner_r, inner_r * 2.0, inner_r * 2.0),
+                        inner_r,
+                        col,
+                    );
+                }
+                KeyframeKind::Square => {
+                    let s = sz * 0.88;
+                    painter
+                        .quad(Rect::new(kx - s, ky - s, s * 2.0, s * 2.0))
+                        .fill(core_col)
+                        .border(1.6, col)
+                        .radius(2.0)
+                        .draw();
+                }
+                KeyframeKind::Triangle => {
+                    let top = Point::new(kx, ky - sz * 1.05);
+                    let bl = Point::new(kx - sz * 0.98, ky + sz * 0.82);
+                    let br = Point::new(kx + sz * 0.98, ky + sz * 0.82);
+                    painter.line(top, br, 1.85, col);
+                    painter.line(br, bl, 1.85, col);
+                    painter.line(bl, top, 1.85, col);
+                    painter.fill_rounded(
+                        Rect::new(kx - 2.0, ky - 0.8, 4.0, 4.0),
+                        2.0,
+                        core_col,
+                    );
+                }
+            }
         }
     }
 
@@ -874,6 +932,61 @@ pub fn draw_timeline(
     }
 
     painter.pop_clip();
+    painter.stroke_rounded(rect, 12.0, Border::new(1.0, p.border_subtle.mul_alpha(alpha)));
+}
+
+/// Computes the container-local `(start, end)` span along the primary axis for the active tool item.
+pub fn toolbar_active_span(vertical: bool, items: &[ToolItem], active_id: &str) -> Option<(f32, f32)> {
+    let btn_sz = 34.0;
+    let gap = 4.0;
+    let mut cpos = 6.0f32;
+    let _ = vertical;
+    for item in items {
+        if item.separator {
+            cpos += 9.0;
+            continue;
+        }
+        if item.id == active_id {
+            return Some((cpos, cpos + btn_sz));
+        }
+        cpos += btn_sz + gap;
+    }
+    None
+}
+
+/// Returns `(tooltip_label, shortcut, button_rect)` for whichever toolbar item is under `pos`.
+pub fn toolbar_hovered_item(
+    rect: Rect,
+    vertical: bool,
+    items: &[ToolItem],
+    pos: Point,
+) -> Option<(String, Option<String>, Rect)> {
+    if !rect.contains(pos) {
+        return None;
+    }
+    let btn_sz = 34.0;
+    let gap = 4.0;
+    let mut cpos = if vertical { rect.y + 6.0 } else { rect.x + 6.0 };
+    for item in items {
+        if item.separator {
+            cpos += 9.0;
+            continue;
+        }
+        let r = if vertical {
+            Rect::new(rect.center().x - btn_sz * 0.5, cpos, btn_sz, btn_sz)
+        } else {
+            Rect::new(cpos, rect.center().y - btn_sz * 0.5, btn_sz, btn_sz)
+        };
+        if r.contains(pos) {
+            let label = item
+                .tooltip
+                .clone()
+                .unwrap_or_else(|| item.id.clone());
+            return Some((label, item.shortcut.clone(), r));
+        }
+        cpos += btn_sz + gap;
+    }
+    None
 }
 
 /// Hit-tests a click on a `Toolbar`, returning the clicked tool's ID.
@@ -902,7 +1015,7 @@ pub fn toolbar_hit_test(rect: Rect, vertical: bool, items: &[ToolItem], pos: Poi
     None
 }
 
-/// Renders a crisp pastel `Toolbar` (vertical or horizontal tool palette).
+/// Renders a spring-animated pastel `Toolbar` (vertical or horizontal tool palette).
 #[allow(clippy::too_many_arguments)]
 pub fn draw_toolbar(
     painter: &mut Painter<'_>,
@@ -910,6 +1023,7 @@ pub fn draw_toolbar(
     active_id: &str,
     vertical: bool,
     items: &[ToolItem],
+    indicator: Option<(f32, f32)>,
     cursor: Point,
     theme: &Theme,
     alpha: f32,
@@ -919,23 +1033,61 @@ pub fn draw_toolbar(
         .quad(rect)
         .fill(p.bg_elevated.mul_alpha(alpha))
         .border(1.0, p.border_subtle.mul_alpha(alpha))
-        .radius(11.0)
+        .radius(12.0)
         .draw();
 
     let btn_sz = 34.0;
     let gap = 4.0;
+
+    // 1. Elastic spring-animated sliding active tool pill (lead/trail stretch along toolbar axis)
+    let active_span = indicator.or_else(|| toolbar_active_span(vertical, items, active_id));
+    if let Some((s0, s1)) = active_span {
+        let len = (s1 - s0).max(24.0);
+        let pill = if vertical {
+            Rect::new(rect.center().x - btn_sz * 0.5, rect.y + s0, btn_sz, len)
+        } else {
+            Rect::new(rect.x + s0, rect.center().y - btn_sz * 0.5, len, btn_sz)
+        };
+        painter.shadow(
+            pill,
+            9.0,
+            Shadow::elevation(8.0, 2.0, p.accent.with_alpha((if theme.is_dark { 0.22 } else { 0.16 }) * alpha)),
+        );
+        painter
+            .quad(pill)
+            .fill(p.accent.with_alpha((if theme.is_dark { 0.24 } else { 0.16 }) * alpha))
+            .border(1.25, p.accent.with_alpha(0.55 * alpha))
+            .radius(9.0)
+            .draw();
+        // Crisp pastel side/bottom accent indicator bar synced with the sliding capsule
+        if vertical {
+            painter.fill_rounded(
+                Rect::new(rect.x + 2.0, pill.center().y - 7.5, 2.6, 15.0),
+                1.3,
+                p.accent.mul_alpha(alpha),
+            );
+        } else {
+            painter.fill_rounded(
+                Rect::new(pill.center().x - 7.5, rect.bottom() - 4.6, 15.0, 2.6),
+                1.3,
+                p.accent.mul_alpha(alpha),
+            );
+        }
+    }
+
+    // 2. Separators, hover highlights, crisp vector icons, and optional clean shortcut pips
     let mut cpos = if vertical { rect.y + 6.0 } else { rect.x + 6.0 };
     for item in items {
         if item.separator {
             if vertical {
                 painter.fill_rounded(
-                    Rect::new(rect.x + 8.0, cpos + 4.0, rect.width - 16.0, 1.0),
+                    Rect::new(rect.x + 9.0, cpos + 4.0, rect.width - 18.0, 1.0),
                     0.0,
                     p.border_subtle.mul_alpha(alpha),
                 );
             } else {
                 painter.fill_rounded(
-                    Rect::new(cpos + 4.0, rect.y + 8.0, 1.0, rect.height - 16.0),
+                    Rect::new(cpos + 4.0, rect.y + 9.0, 1.0, rect.height - 18.0),
                     0.0,
                     p.border_subtle.mul_alpha(alpha),
                 );
@@ -950,29 +1102,60 @@ pub fn draw_toolbar(
         };
         let is_active = item.id == active_id;
         let is_hov = r.contains(cursor);
-        if is_active {
-            painter
-                .quad(r)
-                .fill(p.accent.with_alpha((if theme.is_dark { 0.22 } else { 0.15 }) * alpha))
-                .border(1.2, p.accent.with_alpha(0.50 * alpha))
-                .radius(8.0)
-                .draw();
-        } else if is_hov {
-            painter.fill_rounded(r, 8.0, p.bg_hover.mul_alpha(alpha));
+        if !is_active && is_hov {
+            painter.fill_rounded(r, 9.0, p.bg_hover.mul_alpha(alpha));
         }
+        let icon_center = if is_hov && !is_active {
+            Point::new(r.center().x, r.center().y - 1.0)
+        } else {
+            r.center()
+        };
         draw_named_icon(
             painter,
             &item.icon,
-            r.center(),
-            (if is_active { p.accent } else { p.text_secondary }).mul_alpha(alpha),
+            icon_center,
+            (if is_active {
+                p.accent
+            } else if is_hov {
+                p.text_primary
+            } else {
+                p.text_secondary
+            })
+            .mul_alpha(alpha),
         );
+        // Clean, crisp micro-shortcut pill shown softly on active/hovered tool (or subtle corner hint)
         if let Some(sc) = &item.shortcut {
-            painter.text_mono(
-                sc,
-                Point::new(r.right() - 8.5, r.bottom() - 10.0),
-                7.8,
-                (if is_active { p.accent } else { p.text_muted }).with_alpha(0.75 * alpha),
-            );
+            if is_active || is_hov {
+                let badge = Rect::new(r.right() - 12.5, r.bottom() - 12.0, 12.0, 11.5);
+                painter
+                    .quad(badge)
+                    .fill(if is_active {
+                        p.accent.mul_alpha(alpha)
+                    } else {
+                        p.bg_base.mul_alpha(0.95 * alpha)
+                    })
+                    .border(
+                        0.8,
+                        if is_active {
+                            p.accent.mul_alpha(alpha)
+                        } else {
+                            p.border_strong.mul_alpha(alpha)
+                        },
+                    )
+                    .radius(3.5)
+                    .draw();
+                painter.text_centered(
+                    sc,
+                    badge,
+                    8.0,
+                    if is_active {
+                        p.on_accent.mul_alpha(alpha)
+                    } else {
+                        p.text_primary.mul_alpha(alpha)
+                    },
+                    FontKind::Mono,
+                );
+            }
         }
         cpos += btn_sz + gap;
     }
@@ -1026,7 +1209,7 @@ pub fn draw_console(
     let bar_h = 31.0;
     painter.fill_rounded(
         Rect::new(inner.x, inner.y, inner.width, bar_h),
-        0.0,
+        tessera_core::CornerRadius::new(10.0, 10.0, 0.0, 0.0),
         p.bg_base.with_alpha((if theme.is_dark { 0.55 } else { 0.55 }) * alpha),
     );
     painter.fill_rounded(
@@ -1120,4 +1303,5 @@ pub fn draw_console(
     }
     painter.pop_clip();
     painter.pop_clip();
+    painter.stroke_rounded(rect, 11.0, Border::new(1.0, p.border_subtle.mul_alpha(alpha)));
 }

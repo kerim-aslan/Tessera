@@ -856,4 +856,116 @@ mod tests {
         assert!(!still_animating, "Idle complex UI should settle to 0% redraws");
         assert_eq!(rt.last_synced_nodes(), 0);
     }
+
+    #[test]
+    fn checkbox_defaults_to_draw_and_input_clear_hover_sets_pointer_cursor() {
+        let src = r#"
+            window("UxTest") {
+                col {
+                    checkbox(app.chk) { id: "cb", label: "Varsayılan" }
+                    input(app.txt) { id: "inp", w: 240, h: 38, clearable: true }
+                }
+            }
+        "#;
+        let mut rt = TessRuntime::from_source(src).unwrap();
+        let mut b = Bindings::new();
+        b.set_bool("app.chk", true);
+        b.set_str("app.txt", "Merhaba");
+        rt.update(0.016, Size::new(400.0, 200.0), &b);
+
+        let cb_id = rt.tree.by_id("cb").unwrap();
+        assert_eq!(rt.tree.get(cb_id).unwrap().style.motion, "draw");
+
+        // Hover middle of input -> Text cursor
+        rt.on_pointer(PointerEvent::Moved(Point::new(80.0, 44.0)), &b);
+        rt.update(0.016, Size::new(400.0, 200.0), &b);
+        assert_eq!(rt.cursor_icon(), tessera_core::CursorIcon::Text);
+
+        // Hover clear 'x' button near right edge -> Pointer cursor
+        rt.on_pointer(PointerEvent::Moved(Point::new(224.0, 44.0)), &b);
+        rt.update(0.016, Size::new(400.0, 200.0), &b);
+        assert_eq!(rt.cursor_icon(), tessera_core::CursorIcon::Pointer);
+    }
+
+    #[test]
+    fn timeline_keyframe_kinds_toolbar_spring_and_accordion_auto_resize() {
+        let src = r#"
+            window("PolishTest") {
+                col {
+                    id: "parent_card"
+                    col {
+                        id: "acc"
+                        smooth_h: true
+                        expanded: app.open
+                        padding: (12, 10)
+                        text("Otomatik ölçülen akordeon metni") { wrap: true }
+                    }
+                    timeline(app.f) {
+                        id: "tl"
+                        h: 120
+                        tracks: app.tracks
+                    }
+                    toolbar(app.tool) {
+                        id: "tb"
+                        w: 46, h: 120
+                        items: app.tools
+                    }
+                }
+            }
+        "#;
+        let mut rt = TessRuntime::from_source(src).unwrap();
+        let mut b = Bindings::new();
+        b.set_bool("app.open", false);
+        b.set_num("app.f", 0.0);
+        b.set_str("app.tool", "a");
+
+        let mut trk = std::collections::HashMap::new();
+        trk.insert("name".into(), UiValue::String("Anim".into()));
+        trk.insert(
+            "keyframes".into(),
+            UiValue::String("0:circle, 20:diamond, 40:square, 60:triangle".into()),
+        );
+        b.set_list("app.tracks", vec![trk]);
+
+        let mut t1 = std::collections::HashMap::new();
+        t1.insert("id".into(), UiValue::String("a".into()));
+        t1.insert("icon".into(), UiValue::String("move".into()));
+        let mut t2 = std::collections::HashMap::new();
+        t2.insert("id".into(), UiValue::String("b".into()));
+        t2.insert("icon".into(), UiValue::String("pencil".into()));
+        b.set_list("app.tools", vec![t1, t2]);
+
+        for _ in 0..10 {
+            rt.update(0.016, Size::new(500.0, 400.0), &b);
+        }
+
+        // Verify typed keyframes parsed correctly
+        let tl_id = rt.tree.by_id("tl").unwrap();
+        if let WidgetKind::Timeline { tracks, .. } = &rt.tree.get(tl_id).unwrap().widget {
+            assert_eq!(tracks[0].keyframes.len(), 4);
+            assert_eq!(tracks[0].keyframes[0].kind, crate::tree::KeyframeKind::Circle);
+            assert_eq!(tracks[0].keyframes[1].kind, crate::tree::KeyframeKind::Diamond);
+            assert_eq!(tracks[0].keyframes[2].kind, crate::tree::KeyframeKind::Square);
+            assert_eq!(tracks[0].keyframes[3].kind, crate::tree::KeyframeKind::Triangle);
+        } else {
+            panic!("expected timeline");
+        }
+
+        // Verify closed accordion height is ~0, then expands smoothly when app.open = true
+        let acc_id = rt.tree.by_id("acc").unwrap();
+        let closed_h = rt.tree.get(acc_id).unwrap().rect.height;
+        assert!(closed_h < 2.0, "closed accordion should be ~0, got {closed_h}");
+
+        b.set_bool("app.open", true);
+        for _ in 0..60 {
+            rt.update(0.016, Size::new(500.0, 400.0), &b);
+        }
+        let open_h = rt.tree.get(acc_id).unwrap().rect.height;
+        assert!(open_h > 25.0, "expanded accordion should auto-measure >25px, got {open_h}");
+
+        // Verify toolbar sliding spring glides when switching active tool
+        b.set_str("app.tool", "b");
+        let moving = rt.update(0.016, Size::new(500.0, 400.0), &b);
+        assert!(moving, "toolbar switching active tool should animate spring indicator");
+    }
 }

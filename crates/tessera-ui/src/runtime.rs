@@ -28,8 +28,8 @@ use crate::widget::{CustomWidget, WidgetRegistry};
 use crate::widgets_editor::{
     breadcrumb_hit_test, code_view_hit_test, command_palette_rect, draw_breadcrumb, draw_code_view,
     draw_command_palette, draw_split_handle, draw_table, draw_tabs, draw_tree_view,
-    filter_commands, split_pane_rects, table_hit_test, tabs_hit_test, tree_view_hit_test, TableHit,
-    TabsHit, CODE_LINE_H, TABLE_HEADER_H, TABLE_ROW_H, TREE_ROW_H,
+    filter_commands, split_pane_rects, table_hit_test, tabs_active_span, tabs_hit_test,
+    tree_view_hit_test, TableHit, TabsHit, CODE_LINE_H, TABLE_HEADER_H, TABLE_ROW_H, TREE_ROW_H,
 };
 use crate::widgets_ext::{
     context_menu_rect, cursor_to_line_col, dialog_panel_rect, draw_callout,
@@ -40,9 +40,9 @@ use crate::widgets_ext::{
 use crate::widgets_studio::{
     color_picker_layout, console_hit_test, draw_color_picker, draw_console, draw_layer_list,
     draw_property_grid_frame, draw_scrub, draw_timeline, draw_toolbar, draw_vec_input,
-    hsv_to_color, layer_list_hit_test, rgb_to_hsv, timeline_hit_test, toolbar_hit_test,
-    vec_field_rects, ColorPickerPart, ConsoleHit, LayerHit, TimelineHit, LAYER_ROW_H, LOG_ROW_H,
-    PROP_GRID_HEADER_H,
+    hsv_to_color, layer_list_hit_test, rgb_to_hsv, timeline_hit_test, toolbar_active_span,
+    toolbar_hit_test, toolbar_hovered_item, vec_field_rects, ColorPickerPart, ConsoleHit, LayerHit,
+    TimelineHit, LAYER_ROW_H, LOG_ROW_H, PROP_GRID_HEADER_H,
 };
 
 /// Spatial region exported to `tessera-window` for automatic `WM_NCHITTEST` classification
@@ -342,7 +342,16 @@ impl TessRuntime {
             return CursorIcon::NotAllowed;
         }
         match &n.widget {
-            WidgetKind::TextInput { .. } | WidgetKind::TextArea { .. } => CursorIcon::Text,
+            WidgetKind::TextInput {
+                value, clearable, ..
+            } => {
+                if *clearable && !value.is_empty() && self.cursor.x >= n.rect.right() - 28.0 {
+                    CursorIcon::Pointer
+                } else {
+                    CursorIcon::Text
+                }
+            }
+            WidgetKind::TextArea { .. } => CursorIcon::Text,
             WidgetKind::CodeView { editable: true, .. } => CursorIcon::Text,
             WidgetKind::Scrub { .. }
             | WidgetKind::Vec2Input { .. }
@@ -480,7 +489,7 @@ impl TessRuntime {
         };
 
         // Step scroll & smooth_h springs BEFORE layout so heights/scroll glide cleanly
-        let layout_springs_moved = self.step_layout_springs(root_id, dt);
+        let layout_springs_moved = self.step_layout_springs(root_id, dt, measurer);
         animating |= layout_springs_moved;
 
         let viewport_changed = (viewport_size.width - self.last_viewport.width).abs() > 0.01
@@ -546,7 +555,7 @@ impl TessRuntime {
         }
 
         // Step sparse per-node visual & control springs
-        animating |= self.step_visual_springs(root_id, dt);
+        animating |= self.step_visual_springs(root_id, dt, measurer);
         if self.open_select.is_some()
             || self
                 .tree
@@ -3388,15 +3397,48 @@ impl TessRuntime {
         }
     }
 
-    fn step_layout_springs(&mut self, id: NodeId, dt: f32) -> bool {
+    fn step_layout_springs(
+        &mut self,
+        id: NodeId,
+        dt: f32,
+        measurer: &dyn TextMeasurer,
+    ) -> bool {
         let mut moving = false;
+        let smooth_target: Option<f32> = self.tree.get(id).and_then(|n| {
+            if !matches!(n.control_anim, ControlAnim::SmoothHeight { .. }) {
+                return None;
+            }
+            if let Some(target_h) = n.layout.h {
+                return Some(target_h);
+            }
+            let is_exp = n.layout.smooth_expanded?;
+            if !is_exp {
+                return Some(0.0);
+            }
+            // Wait for initial layout to provide a real container width before snapping.
+            let avail_w = if n.rect.width > 12.0 {
+                n.rect.width
+            } else if let Some(pid) = n.parent {
+                self.tree
+                    .get(pid)
+                    .map(|p| (p.rect.width - p.layout.pad_x * 2.0).max(0.0))
+                    .unwrap_or(0.0)
+            } else {
+                0.0
+            };
+            if avail_w <= 12.0 {
+                return None;
+            }
+            Some(self.measure_natural_col_height(id, avail_w, measurer))
+        });
+
         let children = if let Some(n) = self.tree.get_mut(id) {
             match &mut n.control_anim {
                 ControlAnim::Scroll { scroll_y } => {
                     moving |= scroll_y.step(dt);
                 }
                 ControlAnim::SmoothHeight { height, init } => {
-                    if let Some(target_h) = n.layout.h {
+                    if let Some(target_h) = smooth_target {
                         if !*init {
                             height.snap(target_h);
                             *init = true;
@@ -3413,15 +3455,38 @@ impl TessRuntime {
             return false;
         };
         for c in children {
-            moving |= self.step_layout_springs(c, dt);
+            moving |= self.step_layout_springs(c, dt, measurer);
         }
         moving
+    }
+
+    fn measure_natural_col_height(
+        &self,
+        id: NodeId,
+        avail_w: f32,
+        measurer: &dyn TextMeasurer,
+    ) -> f32 {
+        let Some(n) = self.tree.get(id) else {
+            return 0.0;
+        };
+        let inner_w = (avail_w - n.layout.pad_x * 2.0).max(0.0);
+        let kids = self.tree.visual_children(id);
+        if kids.is_empty() {
+            return n.layout.pad_y * 2.0;
+        }
+        let sum: f32 = kids
+            .iter()
+            .map(|&c| self.estimate_height(c, inner_w, measurer))
+            .sum();
+        sum + n.layout.gap * kids.len().saturating_sub(1) as f32 + n.layout.pad_y * 2.0
     }
 
     fn effective_height(&self, id: NodeId) -> Option<f32> {
         let n = self.tree.get(id)?;
         if let ControlAnim::SmoothHeight { height, init: true } = &n.control_anim {
             Some(height.value.max(0.0))
+        } else if n.layout.smooth_h && n.layout.smooth_expanded == Some(false) {
+            Some(0.0)
         } else {
             n.layout.h
         }
@@ -3901,7 +3966,7 @@ impl TessRuntime {
             WidgetKind::TextArea { .. } => 104.0,
             WidgetKind::Select { .. } => 36.0,
             WidgetKind::Breadcrumb { .. } => 30.0,
-            WidgetKind::Tabs { .. } => 36.0,
+            WidgetKind::Tabs { .. } => 40.0,
             WidgetKind::TreeView { .. }
             | WidgetKind::Table { .. }
             | WidgetKind::CodeView { .. }
@@ -3977,14 +4042,19 @@ impl TessRuntime {
         }
     }
 
-    fn step_visual_springs(&mut self, id: NodeId, dt: f32) -> bool {
+    fn step_visual_springs(
+        &mut self,
+        id: NodeId,
+        dt: f32,
+        measurer: &dyn TextMeasurer,
+    ) -> bool {
         let mut moving = false;
         let is_hover = self.hovered == Some(id);
         let is_press = self.pressed == Some(id);
         let is_focus = self.focused == Some(id);
 
-        let seg_target: Option<(f32, f32)> = self.tree.get(id).and_then(|n| {
-            if matches!(n.widget, WidgetKind::Segmented) {
+        let seg_target: Option<(f32, f32)> = self.tree.get(id).and_then(|n| match &n.widget {
+            WidgetKind::Segmented => {
                 let parent_x = n.rect.x;
                 let kids = self.tree.visual_children(id);
                 kids.into_iter().find_map(|cid| {
@@ -3995,9 +4065,16 @@ impl TessRuntime {
                         None
                     }
                 })
-            } else {
-                None
             }
+            WidgetKind::Toolbar {
+                vertical,
+                items,
+                active_id,
+            } => toolbar_active_span(*vertical, items, active_id),
+            WidgetKind::Tabs {
+                items, active_id, ..
+            } => tabs_active_span(items, active_id, measurer),
+            _ => None,
         });
 
         let children = if let Some(n) = self.tree.get_mut(id) {
@@ -4168,7 +4245,7 @@ impl TessRuntime {
         };
 
         for c in children {
-            moving |= self.step_visual_springs(c, dt);
+            moving |= self.step_visual_springs(c, dt, measurer);
         }
         moving
     }
@@ -4247,6 +4324,15 @@ impl TessRuntime {
         }
 
         if !n.is_transparent_container() {
+            if let WidgetKind::Toolbar {
+                vertical, items, ..
+            } = &n.widget
+            {
+                if let Some((tip, sc, btn_r)) = toolbar_hovered_item(n.rect, *vertical, items, cursor)
+                {
+                    return HitOutcome::Hit((id, Some(tip), sc, btn_r));
+                }
+            }
             if n.is_interactive() || n.style.tooltip.is_some() || n.style.disabled {
                 return HitOutcome::Hit((
                     id,
@@ -4902,7 +4988,8 @@ impl TessRuntime {
                 .draw();
         }
 
-        // Elastic container-local sliding indicator for `Segmented`
+        // Elastic container-local sliding indicator for `Segmented` (Toolbar & Tabs paint their own)
+        if matches!(node.widget, WidgetKind::Segmented) {
         if let ControlAnim::Segmented {
             tab_left,
             tab_right,
@@ -4951,6 +5038,7 @@ impl TessRuntime {
                     .highlight(if is_dark { 0.11 } else { 0.0 })
                     .draw();
             }
+        }
         }
 
         // Optional WGSL shader
@@ -5493,19 +5581,21 @@ impl TessRuntime {
                         painter.line(p0, p1, 1.9, ck);
                         painter.line(p1, p2, 1.9, ck);
                     } else {
-                        let seg1 = (t * 2.0).clamp(0.0, 1.0);
-                        let seg2 = ((t - 0.45) * 1.9).clamp(0.0, 1.0);
-                        painter.line(
-                            p0,
-                            Point::new(p0.x + (p1.x - p0.x) * seg1, p0.y + (p1.y - p0.y) * seg1),
-                            1.85,
-                            ck,
-                        );
+                        let seg1 = ((t - 0.10) / 0.42).clamp(0.0, 1.0);
+                        let seg2 = ((t - 0.46) / 0.50).clamp(0.0, 1.0);
+                        if seg1 > 0.01 {
+                            painter.line(
+                                p0,
+                                Point::new(p0.x + (p1.x - p0.x) * seg1, p0.y + (p1.y - p0.y) * seg1),
+                                1.9,
+                                ck,
+                            );
+                        }
                         if seg2 > 0.01 {
                             painter.line(
                                 p1,
                                 Point::new(p1.x + (p2.x - p1.x) * seg2, p1.y + (p2.y - p1.y) * seg2),
-                                1.85,
+                                1.9,
                                 ck,
                             );
                         }
@@ -5630,9 +5720,20 @@ impl TessRuntime {
 
                 let right_pad = if *clearable && !value.is_empty() {
                     let cc = Point::new(rect.right() - 16.0, rect.center().y);
-                    let cr = Rect::new(cc.x - 9.0, cc.y - 9.0, 18.0, 18.0);
-                    painter.fill_rounded(cr, 9.0, fg.with_alpha(0.10));
-                    draw_named_icon(painter, "clear", cc, fg.with_alpha(0.72));
+                    let cr = Rect::new(cc.x - 9.5, cc.y - 9.5, 19.0, 19.0);
+                    let clear_hov = cr.inflate(2.5).contains(self.cursor);
+                    if clear_hov {
+                        painter
+                            .quad(cr)
+                            .fill(p.danger.with_alpha(if is_dark { 0.24 } else { 0.16 }))
+                            .border(1.0, p.danger.with_alpha(0.45))
+                            .radius(9.5)
+                            .draw();
+                        draw_named_icon(painter, "clear", cc, p.danger);
+                    } else {
+                        painter.fill_rounded(cr, 9.5, fg.with_alpha(0.09));
+                        draw_named_icon(painter, "clear", cc, fg.with_alpha(0.68));
+                    }
                     30.0
                 } else {
                     12.0
@@ -6064,12 +6165,21 @@ impl TessRuntime {
                 items,
                 addable,
             } => {
+                let indicator = match &node.control_anim {
+                    ControlAnim::Segmented {
+                        tab_left,
+                        tab_right,
+                        init: true,
+                    } => Some((tab_left.value, tab_right.value)),
+                    _ => None,
+                };
                 draw_tabs(
                     painter,
                     rect,
                     active_id,
                     items,
                     *addable,
+                    indicator,
                     self.cursor,
                     &self.active_theme,
                     node_alpha,
@@ -6228,12 +6338,21 @@ impl TessRuntime {
                 vertical,
                 items,
             } => {
+                let indicator = match &node.control_anim {
+                    ControlAnim::Segmented {
+                        tab_left,
+                        tab_right,
+                        init: true,
+                    } => Some((tab_left.value, tab_right.value)),
+                    _ => None,
+                };
                 draw_toolbar(
                     painter,
                     rect,
                     active_id,
                     *vertical,
                     items,
+                    indicator,
                     self.cursor,
                     &self.active_theme,
                     node_alpha,
@@ -6414,6 +6533,9 @@ fn drive_bool_spring(anim: &mut ControlAnim, motion: &str, on: bool, dt: f32) ->
     let t = if on { 1.0 } else { 0.0 };
     if motion == "bounce" {
         toggle.config = SpringConfig::new(340.0, 14.0, 1.0);
+    } else if motion == "draw" {
+        // Slightly slower, silky spring so the stroke-drawn checkmark reads delightfully
+        toggle.config = SpringConfig::new(195.0, 22.0, 1.0);
     } else {
         toggle.config = SpringConfig::new(380.0, 24.0, 1.0);
     }
