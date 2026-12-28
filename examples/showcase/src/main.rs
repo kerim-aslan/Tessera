@@ -1,3 +1,5 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 //! Tessera Kitchen-Sink Showcase & Animation Lab
 //!
 //! Fast (<100ms startup), 120 FPS pure-GPU showcase of EVERY Tessera widget,
