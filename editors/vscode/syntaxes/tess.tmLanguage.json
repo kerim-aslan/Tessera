@@ -1,0 +1,134 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Tessera UI (.tess)",
+  "scopeName": "source.tess",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#component-def" },
+    { "include": "#state-decl" },
+    { "include": "#keywords" },
+    { "include": "#event-properties" },
+    { "include": "#properties" },
+    { "include": "#widgets" },
+    { "include": "#custom-components" },
+    { "include": "#colors" },
+    { "include": "#theme-paths" },
+    { "include": "#binding-paths" },
+    { "include": "#functions" },
+    { "include": "#booleans" },
+    { "include": "#numbers" },
+    { "include": "#operators" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.double-slash.tess",
+          "match": "//.*$"
+        },
+        {
+          "name": "comment.block.tess",
+          "begin": "/\\*",
+          "end": "\\*/"
+        }
+      ]
+    },
+    "strings": {
+      "name": "string.quoted.double.tess",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape.tess",
+          "match": "\\\\."
+        }
+      ]
+    },
+    "component-def": {
+      "match": "\\b(component)\\s+([A-Z][A-Za-z0-9_]*)",
+      "captures": {
+        "1": { "name": "keyword.declaration.component.tess" },
+        "2": { "name": "entity.name.type.component.tess" }
+      }
+    },
+    "state-decl": {
+      "match": "\\b(state)\\s+([a-zA-Z_][a-zA-Z0-9_]*)\\s*(:)",
+      "captures": {
+        "1": { "name": "keyword.declaration.state.tess" },
+        "2": { "name": "variable.other.state.tess" },
+        "3": { "name": "punctuation.separator.key-value.tess" }
+      }
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.tess",
+          "match": "\\b(if|else|each|in|component|state)\\b"
+        },
+        {
+          "name": "keyword.other.state-block.tess",
+          "match": "\\b(hover|press|active_style|selected|shader)\\b(?=\\s*[\\{\\(])"
+        }
+      ]
+    },
+    "event-properties": {
+      "match": "\\b(on_click|on_change|on_select|on_close|on_remove|on_toggle|on_sort|on_add|on_context_menu)\\s*(:)",
+      "captures": {
+        "1": { "name": "entity.name.function.event.tess" },
+        "2": { "name": "punctuation.separator.key-value.tess" }
+      }
+    },
+    "properties": {
+      "match": "\\b([a-z_][a-z0-9_]*)\\s*(:)",
+      "captures": {
+        "1": { "name": "variable.other.property.tess" },
+        "2": { "name": "punctuation.separator.key-value.tess" }
+      }
+    },
+    "widgets": {
+      "name": "support.class.widget.tess",
+      "match": "\\b(window|row|col|stack|grid|scroll|surface|spacer|divider|segmented|button|icon_button|text|badge|icon|swatch|image|viewport|toggle|checkbox|radio|slider|progress|ring_progress|input|kbd|chip|tag|callout|alert|spinner|skeleton|stepper|textarea|select|popover|context_menu|drawer|dialog|split_pane|tree_view|breadcrumb|table|tabs|command_palette|code_view|status_bar|color_picker|scrub|vec2|vec3|layer_list|property_grid|timeline|toolbar|console|log_view)\\b(?=\\s*[\\{\\(])"
+    },
+    "custom-components": {
+      "name": "entity.name.type.custom-widget.tess",
+      "match": "\\b([A-Z][A-Za-z0-9_]*)\\b(?=\\s*[\\{\\(])"
+    },
+    "colors": {
+      "name": "constant.other.color.hex.tess",
+      "match": "#[0-9a-fA-F]{3,8}\\b"
+    },
+    "theme-paths": {
+      "match": "\\b(theme)\\.([a-zA-Z_][a-zA-Z0-9_]*)\\b",
+      "captures": {
+        "1": { "name": "support.variable.theme.tess" },
+        "2": { "name": "constant.other.token.tess" }
+      }
+    },
+    "binding-paths": {
+      "match": "\\b(app|state|item)\\.([a-zA-Z_][a-zA-Z0-9_]*)\\b",
+      "captures": {
+        "1": { "name": "variable.language.binding.tess" },
+        "2": { "name": "variable.other.member.tess" }
+      }
+    },
+    "functions": {
+      "match": "\\b(alpha|spring)\\b(?=\\s*\\()",
+      "captures": {
+        "1": { "name": "support.function.builtin.tess" }
+      }
+    },
+    "booleans": {
+      "name": "constant.language.boolean.tess",
+      "match": "\\b(true|false)\\b"
+    },
+    "numbers": {
+      "name": "constant.numeric.tess",
+      "match": "-?\\b\\d+(\\.\\d+)?\\b"
+    },
+    "operators": {
+      "name": "keyword.operator.tess",
+      "match": "==|!=|<=|>=|&&|\\|\\||[=+\\-*/<>!]"
+    }
+  }
+}

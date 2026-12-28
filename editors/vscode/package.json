@@ -1,0 +1,50 @@
+{
+  "name": "tessera-lang",
+  "displayName": "Tessera UI (.tess)",
+  "description": "Syntax highlighting, live diagnostics, autocomplete, hover docs, inline color picker, outline, and go-to-definition for Tessera UI (.tess) files.",
+  "version": "0.2.0",
+  "publisher": "tessera",
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Linters"
+  ],
+  "activationEvents": [
+    "onLanguage:tess"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "tess",
+        "aliases": [
+          "Tessera",
+          "tess"
+        ],
+        "extensions": [
+          ".tess"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "tess",
+        "scopeName": "source.tess",
+        "path": "./syntaxes/tess.tmLanguage.json"
+      }
+    ],
+    "configuration": {
+      "title": "Tessera UI",
+      "properties": {
+        "tessera.lsp.path": {
+          "type": "string",
+          "default": "",
+          "description": "Optional custom path to the tessera-lsp executable. Leave empty to auto-detect bundled or PATH binary."
+        }
+      }
+    }
+  }
+}

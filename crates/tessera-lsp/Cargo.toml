@@ -1,0 +1,13 @@
+[package]
+name = "tessera-lsp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Zero-dependency Language Server Protocol (LSP) server for the Tessera UI (.tess) language."
+
+[[bin]]
+name = "tessera-lsp"
+path = "src/main.rs"
+
+[dependencies]
+tessera-lang.workspace = true

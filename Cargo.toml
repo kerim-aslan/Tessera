@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/tessera-core",
     "crates/tessera-lang",
+    "crates/tessera-lsp",
     "crates/tessera-theme",
     "crates/tessera-anim",
     "crates/tessera-window",

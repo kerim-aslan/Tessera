@@ -3,3 +3,4 @@
 *.pdb
 *.png
 snapshots/
+editors/vscode/bin/

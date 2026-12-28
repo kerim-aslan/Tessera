@@ -1605,6 +1605,13 @@ name = "tessera-lang"
 version = "0.1.0"
 
 [[package]]
+name = "tessera-lsp"
+version = "0.1.0"
+dependencies = [
+ "tessera-lang",
+]
+
+[[package]]
 name = "tessera-render"
 version = "0.1.0"
 dependencies = [
