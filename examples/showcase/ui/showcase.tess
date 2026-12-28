@@ -773,6 +773,7 @@ window("Tessera Showcase") {
                                     bg: theme.card
                                     tabs(app.active_tab) {
                                         items: app.open_tabs
+                                        motion: app.tab_motion
                                         addable: true
                                         on_change: app.select_file(value)
                                         on_close: app.close_tab(value)
@@ -845,6 +846,7 @@ window("Tessera Showcase") {
                             toolbar(app.active_tool) {
                                 w: 46
                                 direction: "vertical"
+                                motion: app.tab_motion
                                 items: app.studio_tools
                                 on_select: app.set_tool(value)
                             }
@@ -863,7 +865,7 @@ window("Tessera Showcase") {
                                 gap: 8
 
                                 color_picker(app.brush_color) {
-                                    h: 184
+                                    h: 196
                                     on_change: app.set_brush_color(value)
                                 }
 

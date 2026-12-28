@@ -644,8 +644,8 @@ pub fn tabs_hit_test(
     None
 }
 
-/// Renders a creative, floating pastel capsule `Tabs` strip with an elastic spring sliding backdrop,
-/// language-colored indicator pips, warm dirty dots, and tactile circular close & `+` buttons.
+/// Renders a clean, spring-animated pastel `Tabs` strip in either `"pill"` (default: soft floating
+/// capsule only) or `"underline"` (crisp sliding bottom accent line only — never both at once).
 #[allow(clippy::too_many_arguments)]
 pub fn draw_tabs(
     painter: &mut Painter<'_>,
@@ -653,12 +653,14 @@ pub fn draw_tabs(
     active_id: &str,
     items: &[TabItem],
     addable: bool,
+    motion: &str,
     indicator: Option<(f32, f32)>,
     cursor: Point,
     theme: &Theme,
     alpha: f32,
 ) {
     let p = &theme.palette;
+    let is_underline = motion == "underline";
     let rail_bg = if theme.is_dark {
         p.bg_base.lerp(p.bg_surface, 0.35)
     } else {
@@ -694,63 +696,52 @@ pub fn draw_tabs(
         x += tab_w + 5.0;
     }
 
-    // 1. Elastic spring-animated floating capsule behind the active tab
+    // 1. Single clean spring-animated active indicator: EITHER soft capsule ("pill") OR bottom line ("underline")
     if let Some((sl, sr)) = indicator.or(fallback_span) {
-        let pill = Rect::new(rect.x + sl, tab_y, (sr - sl).max(40.0), tab_h);
-        let pill_bg = if theme.is_dark {
-            p.bg_elevated.lerp(active_color, 0.09)
+        let w = (sr - sl).max(36.0);
+        if is_underline {
+            let line_x = rect.x + sl + 10.0;
+            let line_w = (w - 20.0).max(16.0);
+            painter.fill_rounded(
+                Rect::new(line_x, rect.bottom() - 2.6, line_w, 2.2),
+                1.1,
+                active_color.mul_alpha(alpha),
+            );
         } else {
-            p.bg_elevated
-        };
-        painter.shadow(
-            pill,
-            10.0,
-            Shadow::elevation(
-                10.0,
-                2.0,
-                Color::BLACK.with_alpha((if theme.is_dark { 0.28 } else { 0.08 }) * alpha),
-            ),
-        );
-        painter
-            .quad(pill)
-            .fill(pill_bg.mul_alpha(alpha))
-            .border(1.1, active_color.with_alpha((if theme.is_dark { 0.44 } else { 0.36 }) * alpha))
-            .radius(10.0)
-            .draw();
-        let notch_w = (pill.width * 0.34).clamp(18.0, 44.0);
-        painter.fill_rounded(
-            Rect::new(pill.center().x - notch_w * 0.5, pill.bottom() - 2.6, notch_w, 2.2),
-            1.1,
-            active_color.mul_alpha(0.92 * alpha),
-        );
+            let pill = Rect::new(rect.x + sl, tab_y, w, tab_h);
+            let pill_bg = if theme.is_dark {
+                p.bg_elevated
+            } else {
+                p.bg_elevated
+            };
+            painter
+                .quad(pill)
+                .fill(pill_bg.mul_alpha(alpha))
+                .border(1.0, p.border_strong.mul_alpha(alpha))
+                .radius(8.5)
+                .draw();
+        }
     }
 
-    // 2. Tab labels, file-type color dots, hover pills, and circular close buttons
+    // 2. Tab labels, crisp file-type dot, subtle hover, and circular close buttons
     for (tab, (tr, accent)) in items.iter().zip(tab_rects.iter()) {
         let is_active = tab.id == active_id;
         let is_hov = tr.contains(cursor);
         let close_w = if tab.closable { 20.0 } else { 0.0 };
 
         if !is_active && is_hov {
-            painter.fill_rounded(*tr, 10.0, p.bg_hover.with_alpha(0.65 * alpha));
+            painter.fill_rounded(*tr, 8.5, p.bg_hover.with_alpha(0.55 * alpha));
         }
 
         let cy = tr.center().y;
-        let dot_c = Point::new(tr.x + 14.0, cy);
-        if is_active {
-            painter.fill_rounded(
-                Rect::new(dot_c.x - 5.5, dot_c.y - 5.5, 11.0, 11.0),
-                5.5,
-                accent.with_alpha(0.22 * alpha),
-            );
-        }
+        let dot_c = Point::new(tr.x + 13.0, cy);
         painter.fill_rounded(
-            Rect::new(dot_c.x - 3.0, dot_c.y - 3.0, 6.0, 6.0),
-            3.0,
-            (if is_active { *accent } else { accent.with_alpha(0.72) }).mul_alpha(alpha),
+            Rect::new(dot_c.x - 2.8, dot_c.y - 2.8, 5.6, 5.6),
+            2.8,
+            (if is_active { *accent } else { accent.with_alpha(0.65) }).mul_alpha(alpha),
         );
 
-        let tx = tr.x + 24.0;
+        let tx = tr.x + 23.0;
         let max_lbl_w = (tr.right() - tx - close_w - 4.0).max(20.0);
         painter.text_left_center(
             &tab.label,
@@ -773,13 +764,13 @@ pub fn draw_tabs(
             let close_hov = close_box.contains(cursor);
             if tab.dirty && !close_hov {
                 painter.fill_rounded(
-                    Rect::new(cc.x - 3.2, cc.y - 3.2, 6.4, 6.4),
-                    3.2,
+                    Rect::new(cc.x - 3.0, cc.y - 3.0, 6.0, 6.0),
+                    3.0,
                     p.accent_peach.mul_alpha(alpha),
                 );
             } else if is_active || is_hov {
                 if close_hov {
-                    painter.fill_rounded(close_box, 8.0, p.danger.with_alpha(0.18 * alpha));
+                    painter.fill_rounded(close_box, 8.0, p.danger.with_alpha(0.16 * alpha));
                 }
                 draw_named_icon(
                     painter,
@@ -797,14 +788,14 @@ pub fn draw_tabs(
         painter
             .quad(add_r)
             .fill(if add_hov {
-                p.accent.with_alpha(0.16 * alpha)
+                p.bg_hover.mul_alpha(alpha)
             } else {
-                p.bg_elevated.with_alpha(0.55 * alpha)
+                Color::TRANSPARENT
             })
             .border(
                 1.0,
                 if add_hov {
-                    p.accent.with_alpha(0.42 * alpha)
+                    p.border_strong.mul_alpha(alpha)
                 } else {
                     p.border_subtle.mul_alpha(alpha)
                 },
@@ -815,7 +806,7 @@ pub fn draw_tabs(
             painter,
             "plus",
             add_r.center(),
-            (if add_hov { p.accent } else { p.text_secondary }).mul_alpha(alpha),
+            (if add_hov { p.text_primary } else { p.text_secondary }).mul_alpha(alpha),
         );
     }
     painter.pop_clip();

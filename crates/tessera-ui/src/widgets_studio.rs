@@ -68,14 +68,17 @@ pub struct ColorPickerLayout {
 }
 
 pub fn color_picker_layout(rect: Rect, swatches: &[Color]) -> ColorPickerLayout {
-    let inner = rect.inset(10.0);
-    let sv_h = (inner.height - 96.0).clamp(62.0, 150.0);
+    let inner = rect.inset(11.0);
+    // Reserve exact vertical budget for hue (12) + alpha (12) + readout (22) + swatches (18) + gaps (30) = 94px
+    let controls_h = 94.0;
+    let sv_h = (inner.height - controls_h).clamp(54.0, 150.0);
     let sv_rect = Rect::new(inner.x, inner.y, inner.width, sv_h);
-    let hue_rect = Rect::new(inner.x, sv_rect.bottom() + 10.0, inner.width, 13.0);
-    let alpha_rect = Rect::new(inner.x, hue_rect.bottom() + 8.0, inner.width, 13.0);
-    let readout_rect = Rect::new(inner.x, alpha_rect.bottom() + 9.0, inner.width, 24.0);
+    let hue_rect = Rect::new(inner.x, sv_rect.bottom() + 9.0, inner.width, 12.0);
+    let alpha_rect = Rect::new(inner.x, hue_rect.bottom() + 7.0, inner.width, 12.0);
+    let readout_rect = Rect::new(inner.x, alpha_rect.bottom() + 8.0, inner.width, 22.0);
 
-    let sw_y = readout_rect.bottom() + 8.0;
+    let sw_y = readout_rect.bottom() + 7.0;
+    let sw_h = (inner.bottom() - sw_y).clamp(14.0, 19.0);
     let cols: Vec<Color> = if swatches.is_empty() {
         DEFAULT_PASTEL_SWATCHES.iter().map(|&c| Color::hex(c)).collect()
     } else {
@@ -83,11 +86,12 @@ pub fn color_picker_layout(rect: Rect, swatches: &[Color]) -> ColorPickerLayout 
     };
     let n = cols.len().clamp(1, 10);
     let gap = 6.0;
-    let sw_sz = ((inner.width - gap * (n as f32 - 1.0)) / n as f32).clamp(16.0, 26.0);
+    // Span full inner width evenly so swatches align cleanly with both left and right edges
+    let sw_w = ((inner.width - gap * (n as f32 - 1.0)) / n as f32).max(14.0);
     let mut swatch_rects = Vec::with_capacity(n);
     for (i, &c) in cols.iter().take(n).enumerate() {
-        let sx = inner.x + i as f32 * (sw_sz + gap);
-        swatch_rects.push((Rect::new(sx, sw_y, sw_sz, 20.0), c));
+        let sx = inner.x + i as f32 * (sw_w + gap);
+        swatch_rects.push((Rect::new(sx, sw_y, sw_w, sw_h), c));
     }
 
     ColorPickerLayout {
@@ -106,7 +110,7 @@ pub enum ColorPickerPart {
     Alpha,
 }
 
-/// Renders a bright-pastel HSV `ColorPicker` with 2D SV square, Hue bar, Alpha bar, hex readout & swatches.
+/// Renders a crisp, SDF-corner-accurate HSV `ColorPicker` with 2D SV square, Hue bar, Alpha bar, hex readout & swatches.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_color_picker(
     painter: &mut Painter<'_>,
@@ -129,41 +133,42 @@ pub fn draw_color_picker(
 
     let lay = color_picker_layout(rect, swatches);
 
-    // 1. 2D Saturation-Value gradient square (smooth vertical value strips with horizontal saturation gradient)
+    // 1. 2D Saturation-Value square using 2 exact SDF-rounded quads (zero banding, zero corner bleed!)
     let hue_pure = hsv_to_color(h, 1.0, 1.0, 1.0);
-    painter.push_clip(lay.sv_rect);
-    let bands = 24usize;
-    let bh = lay.sv_rect.height / bands as f32;
-    for i in 0..bands {
-        let val = 1.0 - (i as f32 + 0.5) / bands as f32;
-        let left = Color::rgb(val, val, val).mul_alpha(alpha);
-        let right = Color::rgb(hue_pure.r * val, hue_pure.g * val, hue_pure.b * val).mul_alpha(alpha);
-        painter
-            .quad(Rect::new(
-                lay.sv_rect.x,
-                lay.sv_rect.y + i as f32 * bh,
-                lay.sv_rect.width,
-                bh + 0.8,
-            ))
-            .gradient(Gradient::horizontal(left, right))
-            .draw();
-    }
-    painter.pop_clip();
-    painter.stroke_rounded(lay.sv_rect, 8.0, Border::new(1.0, p.border_strong.mul_alpha(alpha)));
+    let sv_r = 8.0;
+    painter
+        .quad(lay.sv_rect)
+        .gradient(Gradient::horizontal(
+            Color::WHITE.mul_alpha(alpha),
+            hue_pure.mul_alpha(alpha),
+        ))
+        .radius(sv_r)
+        .draw();
+    painter
+        .quad(lay.sv_rect)
+        .gradient(Gradient::vertical(
+            Color::BLACK.with_alpha(0.0),
+            Color::BLACK.mul_alpha(alpha),
+        ))
+        .radius(sv_r)
+        .draw();
+    painter.stroke_rounded(lay.sv_rect, sv_r, Border::new(1.0, p.border_strong.mul_alpha(alpha)));
 
-    // Reticle on SV square
-    let rx = lay.sv_rect.x + s.clamp(0.0, 1.0) * lay.sv_rect.width;
-    let ry = lay.sv_rect.y + (1.0 - v.clamp(0.0, 1.0)) * lay.sv_rect.height;
-    let reticle = Rect::new(rx - 6.5, ry - 6.5, 13.0, 13.0);
-    painter.shadow(reticle, 6.5, Shadow::elevation(5.0, 1.0, Color::BLACK.with_alpha(0.35 * alpha)));
+    // Reticle on SV square (clamped inside rounded bounds)
+    let rx = (lay.sv_rect.x + s.clamp(0.0, 1.0) * lay.sv_rect.width)
+        .clamp(lay.sv_rect.x + 5.0, lay.sv_rect.right() - 5.0);
+    let ry = (lay.sv_rect.y + (1.0 - v.clamp(0.0, 1.0)) * lay.sv_rect.height)
+        .clamp(lay.sv_rect.y + 5.0, lay.sv_rect.bottom() - 5.0);
+    let reticle = Rect::new(rx - 6.0, ry - 6.0, 12.0, 12.0);
+    painter.shadow(reticle, 6.0, Shadow::elevation(4.0, 1.0, Color::BLACK.with_alpha(0.32 * alpha)));
     painter
         .quad(reticle)
         .fill(hsv_to_color(h, s, v, 1.0).mul_alpha(alpha))
         .border(2.0, Color::WHITE.mul_alpha(alpha))
-        .radius(6.5)
+        .radius(6.0)
         .draw();
 
-    // 2. Smooth 6-stop Hue rainbow bar
+    // 2. Smooth 6-stop Hue rainbow bar with exact rounded pill end-caps (zero corner bleed!)
     let stops = [
         Color::hex(0xFF4D6D),
         Color::hex(0xFFB74D),
@@ -173,59 +178,73 @@ pub fn draw_color_picker(
         Color::hex(0xE066C8),
         Color::hex(0xFF4D6D),
     ];
-    painter.push_clip(lay.hue_rect);
+    let hue_r = lay.hue_rect.height * 0.5;
     let seg_w = lay.hue_rect.width / 6.0;
     for i in 0..6 {
+        let seg_rad = if i == 0 {
+            tessera_core::CornerRadius::new(hue_r, 0.0, 0.0, hue_r)
+        } else if i == 5 {
+            tessera_core::CornerRadius::new(0.0, hue_r, hue_r, 0.0)
+        } else {
+            tessera_core::CornerRadius::ZERO
+        };
+        let extra_w = if i == 5 { 0.0 } else { 0.8 };
         painter
             .quad(Rect::new(
                 lay.hue_rect.x + i as f32 * seg_w,
                 lay.hue_rect.y,
-                seg_w + 0.8,
+                seg_w + extra_w,
                 lay.hue_rect.height,
             ))
-            .gradient(Gradient::horizontal(stops[i].mul_alpha(alpha), stops[i + 1].mul_alpha(alpha)))
+            .gradient(Gradient::horizontal(
+                stops[i].mul_alpha(alpha),
+                stops[i + 1].mul_alpha(alpha),
+            ))
+            .radius(seg_rad)
             .draw();
     }
-    painter.pop_clip();
-    painter.stroke_rounded(lay.hue_rect, 6.5, Border::new(1.0, p.border_subtle.mul_alpha(alpha)));
-    let hx = lay.hue_rect.x + (h / 360.0).clamp(0.0, 1.0) * lay.hue_rect.width;
-    let h_knob = Rect::new(hx - 6.5, lay.hue_rect.center().y - 6.5, 13.0, 13.0);
-    painter.shadow(h_knob, 6.5, Shadow::elevation(4.0, 1.0, Color::BLACK.with_alpha(0.28 * alpha)));
+    painter.stroke_rounded(lay.hue_rect, hue_r, Border::new(1.0, p.border_subtle.mul_alpha(alpha)));
+    let hx = (lay.hue_rect.x + (h / 360.0).clamp(0.0, 1.0) * lay.hue_rect.width)
+        .clamp(lay.hue_rect.x + 6.0, lay.hue_rect.right() - 6.0);
+    let h_knob = Rect::new(hx - 6.0, lay.hue_rect.center().y - 6.0, 12.0, 12.0);
+    painter.shadow(h_knob, 6.0, Shadow::elevation(4.0, 1.0, Color::BLACK.with_alpha(0.28 * alpha)));
     painter
         .quad(h_knob)
         .fill(hue_pure.mul_alpha(alpha))
         .border(2.0, Color::WHITE.mul_alpha(alpha))
-        .radius(6.5)
+        .radius(6.0)
         .draw();
 
-    // 3. Alpha bar with subtle checkered base
+    // 3. Alpha bar
     let current = hsv_to_color(h, s, v, a);
-    painter.fill_rounded(lay.alpha_rect, 6.5, p.bg_base.mul_alpha(alpha));
+    let alpha_r = lay.alpha_rect.height * 0.5;
+    painter.fill_rounded(lay.alpha_rect, alpha_r, p.bg_base.mul_alpha(alpha));
     painter
         .quad(lay.alpha_rect)
         .gradient(Gradient::horizontal(
             current.with_alpha(0.0),
             current.with_alpha(1.0).mul_alpha(alpha),
         ))
-        .radius(6.5)
+        .radius(alpha_r)
         .border(1.0, p.border_subtle.mul_alpha(alpha))
         .draw();
-    let ax = lay.alpha_rect.x + a.clamp(0.0, 1.0) * lay.alpha_rect.width;
-    let a_knob = Rect::new(ax - 6.5, lay.alpha_rect.center().y - 6.5, 13.0, 13.0);
+    let ax = (lay.alpha_rect.x + a.clamp(0.0, 1.0) * lay.alpha_rect.width)
+        .clamp(lay.alpha_rect.x + 6.0, lay.alpha_rect.right() - 6.0);
+    let a_knob = Rect::new(ax - 6.0, lay.alpha_rect.center().y - 6.0, 12.0, 12.0);
     painter
         .quad(a_knob)
         .fill(Color::WHITE.mul_alpha(alpha))
         .border(1.8, p.accent.mul_alpha(alpha))
-        .radius(6.5)
+        .radius(6.0)
         .draw();
 
     // 4. Preview circle + HEX + HSV readout
-    let prev = Rect::new(lay.readout_rect.x, lay.readout_rect.y + 1.0, 22.0, 22.0);
+    let prev = Rect::new(lay.readout_rect.x, lay.readout_rect.y + 1.0, 20.0, 20.0);
     painter
         .quad(prev)
         .fill(current.mul_alpha(alpha))
         .border(1.2, p.border_strong.mul_alpha(alpha))
-        .radius(11.0)
+        .radius(10.0)
         .draw();
     let hex_str = format!(
         "#{:02X}{:02X}{:02X}",
@@ -233,30 +252,30 @@ pub fn draw_color_picker(
         (current.g * 255.0).round() as u8,
         (current.b * 255.0).round() as u8,
     );
-    let hex_box = Rect::new(prev.right() + 8.0, lay.readout_rect.y, 78.0, 24.0);
+    let hex_box = Rect::new(prev.right() + 8.0, lay.readout_rect.y, 76.0, 22.0);
     painter
         .quad(hex_box)
         .fill(p.bg_base.mul_alpha(alpha))
         .border(1.0, p.border_subtle.mul_alpha(alpha))
         .radius(6.0)
         .draw();
-    painter.text_centered(&hex_str, hex_box, 11.2, p.text_primary.mul_alpha(alpha), FontKind::Mono);
+    painter.text_centered(&hex_str, hex_box, 11.0, p.text_primary.mul_alpha(alpha), FontKind::Mono);
 
     let hsv_str = format!("H:{:.0}° S:{:.0}% V:{:.0}%", h, s * 100.0, v * 100.0);
     painter.text_right_center(
         &hsv_str,
-        Rect::new(hex_box.right() + 6.0, lay.readout_rect.y, (lay.readout_rect.right() - hex_box.right() - 6.0).max(40.0), 24.0),
+        Rect::new(hex_box.right() + 6.0, lay.readout_rect.y, (lay.readout_rect.right() - hex_box.right() - 6.0).max(40.0), 22.0),
         10.2,
         p.text_muted.mul_alpha(alpha),
         FontKind::Mono,
     );
 
-    // 5. Pastel Swatch Kartela Row
+    // 5. Full-width evenly aligned Pastel Swatch Kartela Row
     for (sr, sc) in lay.swatch_rects {
         painter
             .quad(sr)
             .fill(sc.mul_alpha(alpha))
-            .border(1.0, Color::BLACK.with_alpha(0.12 * alpha))
+            .border(1.0, Color::BLACK.with_alpha(0.14 * alpha))
             .radius(5.0)
             .draw();
     }
@@ -1015,7 +1034,8 @@ pub fn toolbar_hit_test(rect: Rect, vertical: bool, items: &[ToolItem], pos: Poi
     None
 }
 
-/// Renders a spring-animated pastel `Toolbar` (vertical or horizontal tool palette).
+/// Renders a calm, matte-pastel spring-animated `Toolbar` (zero neon glow!).
+/// Supports `"pill"` (default: soft matte capsule only) or `"line"` (clean sliding accent bar only).
 #[allow(clippy::too_many_arguments)]
 pub fn draw_toolbar(
     painter: &mut Painter<'_>,
@@ -1023,12 +1043,14 @@ pub fn draw_toolbar(
     active_id: &str,
     vertical: bool,
     items: &[ToolItem],
+    motion: &str,
     indicator: Option<(f32, f32)>,
     cursor: Point,
     theme: &Theme,
     alpha: f32,
 ) {
     let p = &theme.palette;
+    let is_line = motion == "line" || motion == "underline";
     painter
         .quad(rect)
         .fill(p.bg_elevated.mul_alpha(alpha))
@@ -1039,7 +1061,7 @@ pub fn draw_toolbar(
     let btn_sz = 34.0;
     let gap = 4.0;
 
-    // 1. Elastic spring-animated sliding active tool pill (lead/trail stretch along toolbar axis)
+    // 1. Elastic spring-animated active indicator: EITHER matte pill OR clean side bar (never both, no neon glow)
     let active_span = indicator.or_else(|| toolbar_active_span(vertical, items, active_id));
     if let Some((s0, s1)) = active_span {
         let len = (s1 - s0).max(24.0);
@@ -1048,34 +1070,41 @@ pub fn draw_toolbar(
         } else {
             Rect::new(rect.x + s0, rect.center().y - btn_sz * 0.5, len, btn_sz)
         };
-        painter.shadow(
-            pill,
-            9.0,
-            Shadow::elevation(8.0, 2.0, p.accent.with_alpha((if theme.is_dark { 0.22 } else { 0.16 }) * alpha)),
-        );
-        painter
-            .quad(pill)
-            .fill(p.accent.with_alpha((if theme.is_dark { 0.24 } else { 0.16 }) * alpha))
-            .border(1.25, p.accent.with_alpha(0.55 * alpha))
-            .radius(9.0)
-            .draw();
-        // Crisp pastel side/bottom accent indicator bar synced with the sliding capsule
-        if vertical {
-            painter.fill_rounded(
-                Rect::new(rect.x + 2.0, pill.center().y - 7.5, 2.6, 15.0),
-                1.3,
-                p.accent.mul_alpha(alpha),
-            );
+        if is_line {
+            if vertical {
+                painter.fill_rounded(
+                    Rect::new(rect.x + 2.5, pill.center().y - 8.5, 2.6, 17.0),
+                    1.3,
+                    p.accent.mul_alpha(alpha),
+                );
+            } else {
+                painter.fill_rounded(
+                    Rect::new(pill.center().x - 8.5, rect.bottom() - 5.0, 17.0, 2.6),
+                    1.3,
+                    p.accent.mul_alpha(alpha),
+                );
+            }
         } else {
-            painter.fill_rounded(
-                Rect::new(pill.center().x - 7.5, rect.bottom() - 4.6, 15.0, 2.6),
-                1.3,
-                p.accent.mul_alpha(alpha),
-            );
+            let matte_fill = if theme.is_dark {
+                p.bg_active.lerp(p.accent, 0.14)
+            } else {
+                p.accent.with_alpha(0.12)
+            };
+            let matte_border = if theme.is_dark {
+                p.border_strong.lerp(p.accent, 0.28)
+            } else {
+                p.accent.with_alpha(0.32)
+            };
+            painter
+                .quad(pill)
+                .fill(matte_fill.mul_alpha(alpha))
+                .border(1.0, matte_border.mul_alpha(alpha))
+                .radius(8.5)
+                .draw();
         }
     }
 
-    // 2. Separators, hover highlights, crisp vector icons, and optional clean shortcut pips
+    // 2. Separators, subtle hover highlight, and clean centered icons (shortcut shown in hover tooltip)
     let mut cpos = if vertical { rect.y + 6.0 } else { rect.x + 6.0 };
     for item in items {
         if item.separator {
@@ -1102,8 +1131,8 @@ pub fn draw_toolbar(
         };
         let is_active = item.id == active_id;
         let is_hov = r.contains(cursor);
-        if !is_active && is_hov {
-            painter.fill_rounded(r, 9.0, p.bg_hover.mul_alpha(alpha));
+        if (!is_active || is_line) && is_hov {
+            painter.fill_rounded(r, 8.5, p.bg_hover.with_alpha(0.75 * alpha));
         }
         let icon_center = if is_hov && !is_active {
             Point::new(r.center().x, r.center().y - 1.0)
@@ -1123,40 +1152,6 @@ pub fn draw_toolbar(
             })
             .mul_alpha(alpha),
         );
-        // Clean, crisp micro-shortcut pill shown softly on active/hovered tool (or subtle corner hint)
-        if let Some(sc) = &item.shortcut {
-            if is_active || is_hov {
-                let badge = Rect::new(r.right() - 12.5, r.bottom() - 12.0, 12.0, 11.5);
-                painter
-                    .quad(badge)
-                    .fill(if is_active {
-                        p.accent.mul_alpha(alpha)
-                    } else {
-                        p.bg_base.mul_alpha(0.95 * alpha)
-                    })
-                    .border(
-                        0.8,
-                        if is_active {
-                            p.accent.mul_alpha(alpha)
-                        } else {
-                            p.border_strong.mul_alpha(alpha)
-                        },
-                    )
-                    .radius(3.5)
-                    .draw();
-                painter.text_centered(
-                    sc,
-                    badge,
-                    8.0,
-                    if is_active {
-                        p.on_accent.mul_alpha(alpha)
-                    } else {
-                        p.text_primary.mul_alpha(alpha)
-                    },
-                    FontKind::Mono,
-                );
-            }
-        }
         cpos += btn_sz + gap;
     }
 }
