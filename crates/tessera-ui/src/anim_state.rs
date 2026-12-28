@@ -222,8 +222,8 @@ impl ControlAnim {
         }
         let moving_right = target_left > tab_left.value + 0.5;
         let moving_left = target_left < tab_left.value - 0.5;
-        let lead_cfg = SpringConfig::new(420.0, 28.0, 1.0);
-        let trail_cfg = SpringConfig::new(250.0, 24.0, 1.0);
+        let lead_cfg = SpringConfig::new(300.0, 25.0, 1.0);
+        let trail_cfg = SpringConfig::new(185.0, 21.0, 1.0);
         if moving_right {
             tab_right.config = lead_cfg;
             tab_left.config = trail_cfg;

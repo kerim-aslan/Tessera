@@ -1081,7 +1081,7 @@ pub fn toolbar_separator_cross_t(s0: f32, s1: f32, sep_center: f32) -> f32 {
     let mid = (s0 + s1) * 0.5;
     let half_span = ((s1 - s0) * 0.5).max(17.0);
     let dist = (mid - sep_center).abs();
-    let trigger_r = (half_span + 2.0).max(19.0);
+    let trigger_r = (half_span + 3.0).max(20.0);
     if dist < trigger_r {
         let u = 1.0 - (dist / trigger_r);
         u * u * (3.0 - 2.0 * u)
