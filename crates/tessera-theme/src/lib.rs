@@ -388,32 +388,32 @@ impl Theme {
         Self::pastel_atelier()
     }
 
-    /// Soft twilight dark pastel lavender theme (for low-light sessions without harsh neon glare).
+    /// Soft matte twilight dark pastel lavender theme (Velvet Dusk — calm, glare-free, zero neon).
     pub fn pastel_lavender() -> Self {
         Self {
             is_dark: true,
             palette: Palette {
-                bg_base: Color::hex(0x141621),
-                bg_surface: Color::hex(0x1B1E2C),
+                bg_base: Color::hex(0x181A24),
+                bg_surface: Color::hex(0x1F222E),
                 bg_elevated: Color::hex(0x25283B),
                 bg_hover: Color::hex(0x2E3249),
                 bg_active: Color::hex(0x383D58),
                 border_subtle: Color::hexa(0xCAD3F514),
                 border_strong: Color::hexa(0xCAD3F52A),
-                accent: Color::hex(0xB4BEFE),
-                accent_hover: Color::hex(0xC6CEFF),
-                accent_secondary: Color::hex(0xF5C2E7),
-                accent_mint: Color::hex(0xA6E3A1),
-                accent_peach: Color::hex(0xFAB387),
-                accent_sky: Color::hex(0x89DCEB),
+                accent: Color::hex(0x9CA5D9),
+                accent_hover: Color::hex(0xAEB6E6),
+                accent_secondary: Color::hex(0xD9A7C7),
+                accent_mint: Color::hex(0x96C291),
+                accent_peach: Color::hex(0xD9A689),
+                accent_sky: Color::hex(0x82B8C9),
                 on_accent: Color::hex(0x161824),
-                text_primary: Color::hex(0xE8ECFC),
+                text_primary: Color::hex(0xDCE0ED),
                 text_secondary: Color::hex(0xA6ADC8),
                 text_muted: Color::hex(0x707798),
-                success: Color::hex(0xA6E3A1),
-                warning: Color::hex(0xFAB387),
-                danger: Color::hex(0xF38BA8),
-                danger_hover: Color::hex(0xF7A3BA),
+                success: Color::hex(0x96C291),
+                warning: Color::hex(0xD9A689),
+                danger: Color::hex(0xD48197),
+                danger_hover: Color::hex(0xDF95A9),
             },
             radius: DEFAULT_RADIUS,
             spacing: DEFAULT_SPACING,
@@ -423,7 +423,7 @@ impl Theme {
             chrome: ChromeTokens {
                 titlebar_height: 48.0,
                 border_width: 1.0,
-                border_focused: Color::hexa(0xB4BEFE88),
+                border_focused: Color::hexa(0x9CA5D988),
                 border_unfocused: Color::hexa(0xCAD3F51A),
                 corner_radius: 10.0,
                 resize_grip: 6.0,
