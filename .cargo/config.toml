@@ -1,4 +1,4 @@
 [build]
 # MinGW ld.exe cannot parse UTF-8 non-ASCII characters (like 'ö' in "Yeni klasör (3)") in linker response files.
-# Using a pure-ASCII target dir in LocalAppData fixes linking cleanly; delete this file if you rename the folder to ASCII (e.g. `tessera`).
-target-dir = "C:/Users/Kerim Aslan/AppData/Local/tessera-target"
+# Using a pure-ASCII target dir in LocalAppData\Temp fixes linking cleanly; delete this file if you rename the folder to ASCII (e.g. `tessera`).
+target-dir = "C:/Users/Kerim Aslan/AppData/Local/Temp/tessera-target"
