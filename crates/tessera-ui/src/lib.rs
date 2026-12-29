@@ -26,9 +26,18 @@ pub mod widgets_studio;
 pub use accessibility::{from_a11y_id, to_a11y_id, A11yBridge};
 pub use dnd::{DragDropState, DragPayload, MarqueeSelection};
 pub use dock::{
-    close_tab, draw_dock_space, hit_test_dock_drop_zone, layout_dock_tree, move_tab_to_zone,
-    preview_rect_for_zone, select_tab, set_split_ratio, DockDirection, DockDividerRect,
-    DockDropZone, DockLayout, DockLeafRect, DockNode, DockSpaceState, DockTab,
+    close_tab, dock_drag_tab, dock_tab_hit_test, draw_dock_space, hit_test_dock_drop_zone,
+    layout_dock_tree, move_tab_to_zone, preview_rect_for_zone, select_tab, set_split_ratio,
+    DockDirection, DockDividerRect, DockDragEvent, DockDropZone, DockLayout, DockLeafRect,
+    DockNode, DockSpaceState, DockTab, DockTabHit,
+};
+pub use widgets_kit::{
+    draw_button, draw_scrollbar, draw_segmented, segmented_hit_test, ButtonVariant, ScrollAreaState,
+};
+pub use widgets_overlay::{draw_tooltip_badge, TooltipItem, TooltipManager};
+pub use widgets_studio::{
+    draw_scrub_editable, draw_text_input, draw_vec_input_editable, draw_vertical_icon_tabs,
+    vertical_icon_tabs_hit_test, NumericEditState, TextInputState, VerticalIconTab,
 };
 pub use icons::draw_named_icon;
 pub use runtime::{HitRegionSnapshot, TessRuntime};

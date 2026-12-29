@@ -11,7 +11,7 @@ pub use color::Color;
 pub use geometry::{BoxConstraints, CornerRadius, Edges, Point, Rect, Size};
 pub use input::{
     CursorGrabMode, CursorIcon, DeviceEvent, FileDropEvent, HitTestRegion, ImeEvent, Key,
-    KeyState, Modifiers, MouseButton, PointerEvent,
+    KeyState, Modifiers, MouseButton, PenEvent, PointerEvent,
 };
 pub use platform::{ClipboardProvider, GpuBackend, MemoryClipboard, PlatformWindow, PresentMode};
 pub use style::{Border, Gradient, Shadow};

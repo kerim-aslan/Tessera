@@ -76,6 +76,8 @@ pub struct DockSpaceState {
     pub hover_preview: Option<(usize, DockDropZone)>,
     /// Active dragged split divider `split_id`.
     pub dragging_divider: Option<usize>,
+    /// When `false`, suppresses the centered placeholder title text inside leaf content areas.
+    pub show_placeholder: bool,
 }
 
 impl Default for DockSpaceState {
@@ -90,6 +92,7 @@ impl Default for DockSpaceState {
             dragging_tab: None,
             hover_preview: None,
             dragging_divider: None,
+            show_placeholder: true,
         }
     }
 }
@@ -106,6 +109,7 @@ impl DockSpaceState {
             dragging_tab: None,
             hover_preview: None,
             dragging_divider: None,
+            show_placeholder: true,
         }
     }
 
@@ -116,7 +120,14 @@ impl DockSpaceState {
             dragging_tab: None,
             hover_preview: None,
             dragging_divider: None,
+            show_placeholder: true,
         }
+    }
+
+    /// Builder: toggles the centered ghost title placeholder inside leaf panels.
+    pub fn with_placeholder(mut self, show: bool) -> Self {
+        self.show_placeholder = show;
+        self
     }
 
     pub fn alloc_id(&mut self) -> usize {
@@ -315,6 +326,133 @@ pub fn preview_rect_for_zone(leaf_rect: Rect, zone: DockDropZone) -> Rect {
             leaf_rect.height * 0.5,
         ),
         DockDropZone::Center => leaf_rect.inset(4.0),
+    }
+}
+
+/// Result of hit-testing a `DockLayout` tab bar, close button, or split divider.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DockTabHit {
+    Tab { leaf_id: usize, tab_id: String },
+    Close { leaf_id: usize, tab_id: String },
+    Divider { split_id: usize },
+}
+
+/// Hit-tests tabs, close buttons, and split dividers inside a computed [`DockLayout`].
+pub fn dock_tab_hit_test(layout: &DockLayout, pos: Point) -> Option<DockTabHit> {
+    for div in &layout.dividers {
+        if div.rect.inflate(2.0).contains(pos) {
+            return Some(DockTabHit::Divider {
+                split_id: div.split_id,
+            });
+        }
+    }
+    for leaf in &layout.leaves {
+        for (tab_id, tab_rect, close_rect) in &leaf.tab_rects {
+            if let Some(cr) = close_rect {
+                if cr.contains(pos) {
+                    return Some(DockTabHit::Close {
+                        leaf_id: leaf.node_id,
+                        tab_id: tab_id.clone(),
+                    });
+                }
+            }
+            if tab_rect.contains(pos) {
+                return Some(DockTabHit::Tab {
+                    leaf_id: leaf.node_id,
+                    tab_id: tab_id.clone(),
+                });
+            }
+        }
+    }
+    None
+}
+
+/// High-level drag lifecycle event for moving tabs across dock panels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum DockDragEvent {
+    Begin(Point),
+    Move(Point),
+    Drop(Point),
+    Cancel,
+}
+
+/// Handles tab selection, drag-to-split preview updates, and cross-panel tab drops.
+///
+/// Returns `true` if `state` was mutated (selection changed, preview updated, or tab moved).
+pub fn dock_drag_tab(
+    state: &mut DockSpaceState,
+    layout: &DockLayout,
+    event: DockDragEvent,
+) -> bool {
+    match event {
+        DockDragEvent::Begin(pos) => match dock_tab_hit_test(layout, pos) {
+            Some(DockTabHit::Tab { leaf_id, tab_id }) => {
+                let selected = select_tab(state, leaf_id, &tab_id);
+                state.dragging_tab = Some((leaf_id, tab_id));
+                state.hover_preview = None;
+                selected || true
+            }
+            Some(DockTabHit::Divider { split_id }) => {
+                state.dragging_divider = Some(split_id);
+                true
+            }
+            _ => false,
+        },
+        DockDragEvent::Move(pos) => {
+            if let Some(split_id) = state.dragging_divider {
+                if let Some(div) = layout.dividers.iter().find(|d| d.split_id == split_id) {
+                    let ratio = match div.direction {
+                        DockDirection::Horizontal => {
+                            (pos.x - div.parent_rect.x) / div.parent_rect.width.max(1.0)
+                        }
+                        DockDirection::Vertical => {
+                            (pos.y - div.parent_rect.y) / div.parent_rect.height.max(1.0)
+                        }
+                    };
+                    return set_split_ratio(state, split_id, ratio);
+                }
+                return false;
+            }
+            if state.dragging_tab.is_none() {
+                return false;
+            }
+            let next_preview = layout.leaves.iter().find_map(|leaf| {
+                hit_test_dock_drop_zone(leaf.rect, pos).map(|zone| (leaf.node_id, zone))
+            });
+            if state.hover_preview != next_preview {
+                state.hover_preview = next_preview;
+                true
+            } else {
+                false
+            }
+        }
+        DockDragEvent::Drop(pos) => {
+            let mut changed = false;
+            if state.dragging_divider.take().is_some() {
+                changed = true;
+            }
+            if let Some((src_leaf, tab_id)) = state.dragging_tab.take() {
+                let target = state.hover_preview.take().or_else(|| {
+                    layout.leaves.iter().find_map(|leaf| {
+                        hit_test_dock_drop_zone(leaf.rect, pos).map(|zone| (leaf.node_id, zone))
+                    })
+                });
+                if let Some((dst_leaf, zone)) = target {
+                    changed |= move_tab_to_zone(state, src_leaf, &tab_id, dst_leaf, zone);
+                } else {
+                    changed = true;
+                }
+            } else {
+                state.hover_preview = None;
+            }
+            changed
+        }
+        DockDragEvent::Cancel => {
+            let had = state.dragging_tab.take().is_some()
+                || state.hover_preview.take().is_some()
+                || state.dragging_divider.take().is_some();
+            had
+        }
     }
 }
 
@@ -654,14 +792,16 @@ pub fn draw_dock_space(
 
         // Panel content surface
         painter.fill_rounded(leaf.content_rect, 0.0, p.bg_elevated.mul_alpha(alpha));
-        if let Some(title) = active_title {
-            painter.text_centered(
-                title,
-                leaf.content_rect,
-                12.5,
-                p.text_muted.mul_alpha(alpha),
-                FontKind::Regular,
-            );
+        if state.show_placeholder {
+            if let Some(title) = active_title {
+                painter.text_centered(
+                    title,
+                    leaf.content_rect,
+                    12.5,
+                    p.text_muted.mul_alpha(alpha),
+                    FontKind::Regular,
+                );
+            }
         }
 
         // Tabs

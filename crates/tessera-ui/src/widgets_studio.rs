@@ -1431,3 +1431,405 @@ pub fn draw_console(
     painter.pop_clip();
     painter.stroke_rounded(rect, 11.0, Border::new(1.0, p.border_subtle.mul_alpha(alpha)));
 }
+
+// ============================================================================
+// Vertical Icon Tabs (Blender Properties-style left icon strip)
+// ============================================================================
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerticalIconTab {
+    pub id: String,
+    pub icon: String,
+    pub tooltip: String,
+}
+
+impl VerticalIconTab {
+    pub fn new(
+        id: impl Into<String>,
+        icon: impl Into<String>,
+        tooltip: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            icon: icon.into(),
+            tooltip: tooltip.into(),
+        }
+    }
+}
+
+/// Hit-tests a vertical icon tab strip and returns the clicked tab's `id`.
+pub fn vertical_icon_tabs_hit_test(
+    rect: Rect,
+    tabs: &[VerticalIconTab],
+    pos: Point,
+) -> Option<String> {
+    if !rect.contains(pos) {
+        return None;
+    }
+    let item_s = (rect.width - 6.0).clamp(24.0, 36.0);
+    let step = item_s + 4.0;
+    let rel_y = pos.y - (rect.y + 6.0);
+    if rel_y < 0.0 {
+        return None;
+    }
+    let idx = (rel_y / step).floor() as usize;
+    let within = rel_y - idx as f32 * step;
+    if within <= item_s {
+        tabs.get(idx).map(|t| t.id.clone())
+    } else {
+        None
+    }
+}
+
+/// Renders a compact vertical icon tab rail (e.g. `Object | Shading | Modifiers | Sculpt | Physics`).
+pub fn draw_vertical_icon_tabs(
+    painter: &mut Painter<'_>,
+    rect: Rect,
+    tabs: &[VerticalIconTab],
+    active_id: &str,
+    cursor: Point,
+    theme: &Theme,
+    alpha: f32,
+) {
+    let p = &theme.palette;
+    painter.fill_rounded(rect, 0.0, p.bg_surface.mul_alpha(alpha));
+    painter.fill_rounded(
+        Rect::new(rect.right() - 1.0, rect.y, 1.0, rect.height),
+        0.0,
+        p.border_subtle.mul_alpha(alpha),
+    );
+
+    let item_s = (rect.width - 6.0).clamp(24.0, 36.0);
+    let mut y = rect.y + 6.0;
+    for tab in tabs {
+        if y + item_s > rect.bottom() {
+            break;
+        }
+        let ir = Rect::new(rect.center().x - item_s * 0.5, y, item_s, item_s);
+        let is_active = tab.id == active_id;
+        let is_hov = ir.contains(cursor);
+        if is_active {
+            painter
+                .quad(ir)
+                .fill(p.accent.with_alpha(0.20 * alpha))
+                .border(1.0, p.accent.with_alpha(0.55 * alpha))
+                .radius(theme.radius.sm)
+                .draw();
+            painter.fill_rounded(
+                Rect::new(rect.x + 1.0, ir.y + 6.0, 2.5, (ir.height - 12.0).max(6.0)),
+                1.25,
+                p.accent.mul_alpha(alpha),
+            );
+        } else if is_hov {
+            painter.fill_rounded(ir, theme.radius.sm, p.bg_hover.with_alpha(0.75 * alpha));
+        }
+        draw_named_icon(
+            painter,
+            &tab.icon,
+            ir.center(),
+            (if is_active {
+                p.accent
+            } else if is_hov {
+                p.text_primary
+            } else {
+                p.text_secondary
+            })
+            .mul_alpha(alpha),
+        );
+        y += item_s + 4.0;
+    }
+}
+
+// ============================================================================
+// Inline Text Input (`F2` Outliner rename) & Numeric Double-Click Edit
+// ============================================================================
+
+/// Retained state for lightweight inline text editing (e.g. Outliner F2 rename).
+#[derive(Debug, Clone, Default)]
+pub struct TextInputState {
+    pub text: String,
+    pub edit: crate::text_edit::TextEditState,
+    pub focused: bool,
+    pub active_id: Option<String>,
+}
+
+impl TextInputState {
+    pub fn begin(&mut self, id: impl Into<String>, initial: impl Into<String>) {
+        self.active_id = Some(id.into());
+        self.text = initial.into();
+        self.edit = crate::text_edit::TextEditState::new();
+        self.edit.select_all(&self.text);
+        self.focused = true;
+    }
+
+    pub fn commit(&mut self) -> Option<(String, String)> {
+        let id = self.active_id.take()?;
+        self.focused = false;
+        self.edit.clear_selection();
+        Some((id, std::mem::take(&mut self.text)))
+    }
+
+    pub fn cancel(&mut self) {
+        self.active_id = None;
+        self.focused = false;
+        self.edit.clear_selection();
+        self.text.clear();
+    }
+
+    pub fn is_editing(&self, id: &str) -> bool {
+        self.focused && self.active_id.as_deref() == Some(id)
+    }
+
+    /// Handles a key event; returns `Some(true)` on Enter (commit), `Some(false)` on Escape (cancel),
+    /// or `None` if editing continues.
+    pub fn handle_key(
+        &mut self,
+        key: &tessera_core::Key,
+        mods: tessera_core::Modifiers,
+    ) -> Option<bool> {
+        if !self.focused {
+            return None;
+        }
+        use tessera_core::Key;
+        match key {
+            Key::Enter => Some(true),
+            Key::Escape => Some(false),
+            Key::Backspace => {
+                self.edit.backspace(&mut self.text, mods.ctrl);
+                None
+            }
+            Key::Delete => {
+                self.edit.delete(&mut self.text, mods.ctrl);
+                None
+            }
+            Key::ArrowLeft => {
+                let target = if mods.ctrl {
+                    crate::text_edit::TextEditState::word_boundary_left(&self.text, self.edit.cursor)
+                } else {
+                    self.edit.cursor.saturating_sub(1)
+                };
+                self.edit.move_cursor(&self.text, target, mods.shift);
+                None
+            }
+            Key::ArrowRight => {
+                let len = crate::text_edit::TextEditState::char_len(&self.text);
+                let target = if mods.ctrl {
+                    crate::text_edit::TextEditState::word_boundary_right(&self.text, self.edit.cursor)
+                } else {
+                    (self.edit.cursor + 1).min(len)
+                };
+                self.edit.move_cursor(&self.text, target, mods.shift);
+                None
+            }
+            Key::Home => {
+                self.edit.move_cursor(&self.text, 0, mods.shift);
+                None
+            }
+            Key::End => {
+                let len = crate::text_edit::TextEditState::char_len(&self.text);
+                self.edit.move_cursor(&self.text, len, mods.shift);
+                None
+            }
+            Key::Space => {
+                self.edit.insert_text(&mut self.text, " ");
+                None
+            }
+            Key::Character(s) => {
+                if mods.ctrl && s.eq_ignore_ascii_case("a") {
+                    self.edit.select_all(&self.text);
+                } else if !mods.ctrl && !mods.alt {
+                    self.edit.insert_text(&mut self.text, s);
+                }
+                None
+            }
+            _ => {
+                if let Some(d) = key.numpad_digit() {
+                    self.edit.insert_text(&mut self.text, d);
+                }
+                None
+            }
+        }
+    }
+}
+
+/// Renders an inline single-line text input box with selection highlight and caret.
+pub fn draw_text_input(
+    painter: &mut Painter<'_>,
+    rect: Rect,
+    state: &TextInputState,
+    time: f32,
+    theme: &Theme,
+    alpha: f32,
+) {
+    let p = &theme.palette;
+    painter
+        .quad(rect)
+        .fill(p.bg_base.mul_alpha(alpha))
+        .border(
+            1.2,
+            (if state.focused {
+                p.accent
+            } else {
+                p.border_subtle
+            })
+            .mul_alpha(alpha),
+        )
+        .radius(theme.radius.sm)
+        .draw();
+
+    let font_size = 11.6;
+    let pad_x = 6.0;
+    let text_rect = Rect::new(
+        rect.x + pad_x,
+        rect.y,
+        (rect.width - pad_x * 2.0).max(8.0),
+        rect.height,
+    );
+    painter.push_clip(text_rect);
+
+    if let Some((sel_s, sel_e)) = state.edit.selection_range(crate::text_edit::TextEditState::char_len(&state.text)) {
+        let prefix: String = state.text.chars().take(sel_s).collect();
+        let selected: String = state.text.chars().skip(sel_s).take(sel_e - sel_s).collect();
+        let x0 = text_rect.x + painter.measure_text(&prefix, font_size, FontKind::Regular);
+        let sw = painter.measure_text(&selected, font_size, FontKind::Regular).max(2.0);
+        painter.fill_rounded(
+            Rect::new(x0, rect.y + 3.0, sw, (rect.height - 6.0).max(10.0)),
+            2.0,
+            p.accent.with_alpha(0.35 * alpha),
+        );
+    }
+
+    painter.text_left_center(
+        &state.text,
+        text_rect,
+        font_size,
+        p.text_primary.mul_alpha(alpha),
+        FontKind::Regular,
+    );
+
+    if state.focused && ((time * 2.0).sin() >= 0.0) {
+        let before: String = state.text.chars().take(state.edit.cursor).collect();
+        let cx = text_rect.x + painter.measure_text(&before, font_size, FontKind::Regular);
+        painter.fill_rounded(
+            Rect::new(cx, rect.y + 4.0, 1.5, (rect.height - 8.0).max(10.0)),
+            0.75,
+            p.accent.mul_alpha(alpha),
+        );
+    }
+    painter.pop_clip();
+}
+
+/// State for double-click inline numeric editing on `draw_scrub` and `draw_vec_input` fields.
+#[derive(Debug, Clone, Default)]
+pub struct NumericEditState {
+    pub input: TextInputState,
+    pub last_click_id: Option<String>,
+    pub last_click_time: f32,
+}
+
+impl NumericEditState {
+    /// Registers a click on field `id` at timestamp `now_s`.
+    /// Returns `true` when a double-click is detected and inline editing begins.
+    pub fn register_click(&mut self, id: &str, current_value: f32, now_s: f32) -> bool {
+        let is_double = self.last_click_id.as_deref() == Some(id)
+            && (now_s - self.last_click_time) <= 0.35;
+        self.last_click_id = Some(id.to_string());
+        self.last_click_time = now_s;
+        if is_double {
+            self.begin(id, current_value);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn begin(&mut self, id: &str, current_value: f32) {
+        self.input.begin(id, format!("{current_value:.3}"));
+    }
+
+    pub fn is_editing(&self, id: &str) -> bool {
+        self.input.is_editing(id)
+    }
+
+    /// Commits the typed number, returning `Some((field_id, parsed_value))` on valid parse.
+    pub fn commit(&mut self) -> Option<(String, f32)> {
+        let (id, raw) = self.input.commit()?;
+        let parsed = raw.trim().replace(',', ".").parse::<f32>().ok()?;
+        Some((id, parsed))
+    }
+
+    pub fn cancel(&mut self) {
+        self.input.cancel();
+    }
+}
+
+/// Renders a scrub row that seamlessly switches to inline text input when `editing` is active.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_scrub_editable(
+    painter: &mut Painter<'_>,
+    rect: Rect,
+    label: Option<&str>,
+    value: f32,
+    min: f32,
+    max: f32,
+    suffix: Option<&str>,
+    dragging: bool,
+    hovered: bool,
+    edit_state: Option<&TextInputState>,
+    time: f32,
+    theme: &Theme,
+    alpha: f32,
+) {
+    if let Some(es) = edit_state {
+        if es.focused {
+            let label_w = if label.is_some() {
+                (rect.width * 0.36).clamp(64.0, 118.0)
+            } else {
+                0.0
+            };
+            if let Some(lbl) = label {
+                painter.text_left_center(
+                    lbl,
+                    Rect::new(rect.x, rect.y, label_w - 6.0, rect.height),
+                    11.8,
+                    theme.palette.text_secondary.mul_alpha(alpha),
+                    FontKind::Regular,
+                );
+            }
+            let pill = Rect::new(
+                rect.x + label_w,
+                rect.y + 2.0,
+                (rect.width - label_w).max(52.0),
+                (rect.height - 4.0).max(22.0),
+            );
+            draw_text_input(painter, pill, es, time, theme, alpha);
+            return;
+        }
+    }
+    draw_scrub(painter, rect, label, value, min, max, suffix, dragging, hovered, theme, alpha);
+}
+
+/// Renders a `vec2`/`vec3` row where a double-clicked axis switches to inline numeric editing.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_vec_input_editable(
+    painter: &mut Painter<'_>,
+    rect: Rect,
+    label: Option<&str>,
+    values: &[f32],
+    active_axis: Option<usize>,
+    editing_axis: Option<(usize, &TextInputState)>,
+    cursor: Point,
+    time: f32,
+    theme: &Theme,
+    alpha: f32,
+) {
+    draw_vec_input(painter, rect, label, values, active_axis, cursor, theme, alpha);
+    if let Some((axis, es)) = editing_axis {
+        if es.focused {
+            let fields = vec_field_rects(rect, label.is_some(), values.len());
+            if let Some(&fr) = fields.get(axis) {
+                draw_text_input(painter, fr, es, time, theme, alpha);
+            }
+        }
+    }
+}

@@ -925,3 +925,358 @@ pub fn draw_menu_bar(
         x += w + 2.0;
     }
 }
+
+// ============================================================================
+// Standard Studio Button (`Primary` / `Tonal` / `Outline` / `Ghost` / `Danger`)
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ButtonVariant {
+    Primary,
+    #[default]
+    Tonal,
+    Outline,
+    Ghost,
+    Danger,
+}
+
+/// Draws a uniform studio button with optional leading vector icon.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_button(
+    painter: &mut Painter<'_>,
+    rect: Rect,
+    label: &str,
+    icon: Option<&str>,
+    variant: ButtonVariant,
+    hovered: bool,
+    pressed: bool,
+    disabled: bool,
+    theme: &Theme,
+) {
+    let p = &theme.palette;
+    let alpha = if disabled { 0.45 } else { 1.0 };
+    let (bg, border, fg) = match variant {
+        ButtonVariant::Primary => (
+            if pressed {
+                p.accent.lerp(Color::BLACK, 0.08)
+            } else if hovered {
+                p.accent_hover
+            } else {
+                p.accent
+            },
+            Color::TRANSPARENT,
+            p.on_accent,
+        ),
+        ButtonVariant::Tonal => (
+            if pressed {
+                p.bg_active
+            } else if hovered {
+                p.bg_hover
+            } else {
+                theme.surface_high()
+            },
+            p.border_subtle,
+            p.text_primary,
+        ),
+        ButtonVariant::Outline => (
+            if pressed {
+                p.bg_active
+            } else if hovered {
+                p.bg_hover.with_alpha(0.6)
+            } else {
+                Color::TRANSPARENT
+            },
+            if hovered || pressed {
+                p.border_strong
+            } else {
+                p.border_subtle
+            },
+            p.text_primary,
+        ),
+        ButtonVariant::Ghost => (
+            if pressed {
+                p.bg_active
+            } else if hovered {
+                p.bg_hover
+            } else {
+                Color::TRANSPARENT
+            },
+            Color::TRANSPARENT,
+            if hovered || pressed {
+                p.text_primary
+            } else {
+                p.text_secondary
+            },
+        ),
+        ButtonVariant::Danger => (
+            if pressed {
+                p.danger.lerp(Color::BLACK, 0.08)
+            } else if hovered {
+                p.danger_hover
+            } else {
+                p.danger
+            },
+            Color::TRANSPARENT,
+            Color::WHITE,
+        ),
+    };
+
+    let mut q = painter
+        .quad(rect)
+        .fill(bg.mul_alpha(alpha))
+        .radius(theme.radius.sm);
+    if border.a > 0.001 {
+        q = q.border(1.0, border.mul_alpha(alpha));
+    }
+    q.draw();
+
+    let font_size = 11.8;
+    let font_kind = if matches!(variant, ButtonVariant::Primary | ButtonVariant::Danger) {
+        FontKind::Bold
+    } else {
+        FontKind::Regular
+    };
+    if let Some(ic) = icon {
+        if label.is_empty() {
+            draw_named_icon(painter, ic, rect.center(), fg.mul_alpha(alpha));
+        } else {
+            let tw = painter.measure_text(label, font_size, font_kind);
+            let total_w = 16.0 + 6.0 + tw;
+            let start_x = rect.center().x - total_w * 0.5;
+            draw_named_icon(
+                painter,
+                ic,
+                Point::new(start_x + 8.0, rect.center().y),
+                fg.mul_alpha(alpha),
+            );
+            painter.text_left_center(
+                label,
+                Rect::new(start_x + 22.0, rect.y, tw + 4.0, rect.height),
+                font_size,
+                fg.mul_alpha(alpha),
+                font_kind,
+            );
+        }
+    } else {
+        painter.text_centered(label, rect, font_size, fg.mul_alpha(alpha), font_kind);
+    }
+}
+
+// ============================================================================
+// Segmented Pill Selector (`Vert | Edge | Face`, `STUDIO | SKY | SUNSET`)
+// ============================================================================
+
+/// Returns the clicked segment index inside a `draw_segmented` pill row.
+pub fn segmented_hit_test(rect: Rect, count: usize, pos: Point) -> Option<usize> {
+    if count == 0 || !rect.contains(pos) {
+        return None;
+    }
+    let inner = rect.inset(2.0);
+    if inner.width <= 0.0 {
+        return None;
+    }
+    let seg_w = inner.width / count as f32;
+    let idx = ((pos.x - inner.x) / seg_w).floor() as isize;
+    if idx >= 0 && (idx as usize) < count {
+        Some(idx as usize)
+    } else {
+        None
+    }
+}
+
+/// Renders a single-row pill segmented control for multi-choice selection.
+pub fn draw_segmented(
+    painter: &mut Painter<'_>,
+    rect: Rect,
+    labels: &[&str],
+    active_index: usize,
+    cursor: Point,
+    theme: &Theme,
+    alpha: f32,
+) {
+    if labels.is_empty() {
+        return;
+    }
+    let p = &theme.palette;
+    painter
+        .quad(rect)
+        .fill(p.bg_base.mul_alpha(alpha))
+        .border(1.0, p.border_subtle.mul_alpha(alpha))
+        .radius(theme.radius.sm + 2.0)
+        .draw();
+
+    let inner = rect.inset(2.0);
+    let seg_w = inner.width / labels.len() as f32;
+    for (i, label) in labels.iter().enumerate() {
+        let sr = Rect::new(inner.x + i as f32 * seg_w, inner.y, seg_w, inner.height);
+        let is_active = i == active_index;
+        let is_hov = sr.contains(cursor);
+        if is_active {
+            painter
+                .quad(sr)
+                .fill(p.accent.with_alpha(0.22 * alpha))
+                .border(1.0, p.accent.with_alpha(0.65 * alpha))
+                .radius(theme.radius.sm)
+                .draw();
+        } else if is_hov {
+            painter.fill_rounded(sr, theme.radius.sm, p.bg_hover.with_alpha(0.75 * alpha));
+        }
+        painter.text_centered(
+            label,
+            sr,
+            11.2,
+            (if is_active {
+                p.text_primary
+            } else if is_hov {
+                p.text_primary
+            } else {
+                p.text_secondary
+            })
+            .mul_alpha(alpha),
+            if is_active {
+                FontKind::Bold
+            } else {
+                FontKind::Regular
+            },
+        );
+    }
+}
+
+// ============================================================================
+// Scroll Area State & Draggable Scrollbar
+// ============================================================================
+
+#[derive(Debug, Clone, Default)]
+pub struct ScrollAreaState {
+    pub offset: f32,
+    pub content_height: f32,
+    pub viewport_height: f32,
+    pub dragging_thumb: bool,
+    pub drag_grab_y: f32,
+}
+
+impl ScrollAreaState {
+    pub fn new(content_height: f32, viewport_height: f32) -> Self {
+        let mut s = Self {
+            offset: 0.0,
+            content_height,
+            viewport_height,
+            dragging_thumb: false,
+            drag_grab_y: 0.0,
+        };
+        s.clamp();
+        s
+    }
+
+    pub fn max_offset(&self) -> f32 {
+        (self.content_height - self.viewport_height).max(0.0)
+    }
+
+    pub fn needs_scrollbar(&self) -> bool {
+        self.content_height > self.viewport_height + 0.5
+    }
+
+    pub fn clamp(&mut self) {
+        self.offset = self.offset.clamp(0.0, self.max_offset());
+    }
+
+    pub fn set_metrics(&mut self, content_height: f32, viewport_height: f32) {
+        self.content_height = content_height.max(0.0);
+        self.viewport_height = viewport_height.max(0.0);
+        self.clamp();
+    }
+
+    /// Applies a mouse wheel delta (positive `delta_y` scrolls up, negative scrolls down).
+    pub fn on_wheel(&mut self, delta_y: f32, step_px: f32) -> bool {
+        let prev = self.offset;
+        self.offset = (self.offset - delta_y * step_px).clamp(0.0, self.max_offset());
+        (self.offset - prev).abs() > 1e-4
+    }
+
+    /// Computes the vertical scrollbar thumb rectangle inside `track_rect`, if scrollable.
+    pub fn thumb_rect(&self, track_rect: Rect) -> Option<Rect> {
+        if !self.needs_scrollbar() || track_rect.height <= 4.0 {
+            return None;
+        }
+        let ratio = (self.viewport_height / self.content_height.max(1.0)).clamp(0.08, 1.0);
+        let thumb_h = (track_rect.height * ratio).clamp(24.0, track_rect.height);
+        let travel = (track_rect.height - thumb_h).max(0.0);
+        let t = if self.max_offset() > 0.0 {
+            (self.offset / self.max_offset()).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        Some(Rect::new(
+            track_rect.x + 1.0,
+            track_rect.y + travel * t,
+            (track_rect.width - 2.0).max(4.0),
+            thumb_h,
+        ))
+    }
+
+    /// Begins thumb drag or page-jumps along `track_rect` on pointer down.
+    pub fn begin_drag(&mut self, track_rect: Rect, pos: Point) -> bool {
+        let Some(thumb) = self.thumb_rect(track_rect) else {
+            return false;
+        };
+        if thumb.contains(pos) {
+            self.dragging_thumb = true;
+            self.drag_grab_y = pos.y - thumb.y;
+            return true;
+        }
+        if track_rect.contains(pos) {
+            let travel = (track_rect.height - thumb.height).max(1.0);
+            let target_y = (pos.y - track_rect.y - thumb.height * 0.5).clamp(0.0, travel);
+            self.offset = (target_y / travel) * self.max_offset();
+            self.dragging_thumb = true;
+            self.drag_grab_y = thumb.height * 0.5;
+            return true;
+        }
+        false
+    }
+
+    /// Updates scroll offset while dragging the scrollbar thumb.
+    pub fn update_drag(&mut self, track_rect: Rect, pos: Point) -> bool {
+        if !self.dragging_thumb {
+            return false;
+        }
+        let Some(thumb) = self.thumb_rect(track_rect) else {
+            return false;
+        };
+        let travel = (track_rect.height - thumb.height).max(1.0);
+        let y = (pos.y - track_rect.y - self.drag_grab_y).clamp(0.0, travel);
+        let prev = self.offset;
+        self.offset = (y / travel) * self.max_offset();
+        (self.offset - prev).abs() > 1e-4
+    }
+
+    pub fn end_drag(&mut self) {
+        self.dragging_thumb = false;
+    }
+}
+
+/// Renders a subtle pill scrollbar track + draggable thumb.
+pub fn draw_scrollbar(
+    painter: &mut Painter<'_>,
+    track_rect: Rect,
+    state: &ScrollAreaState,
+    cursor: Point,
+    theme: &Theme,
+    alpha: f32,
+) {
+    let Some(thumb) = state.thumb_rect(track_rect) else {
+        return;
+    };
+    let p = &theme.palette;
+    let active = state.dragging_thumb || thumb.contains(cursor);
+    let track_r = track_rect.width * 0.5;
+    painter.fill_rounded(track_rect, track_r, p.bg_base.with_alpha(0.35 * alpha));
+    let thumb_col = if state.dragging_thumb {
+        p.accent.with_alpha(0.85 * alpha)
+    } else if active {
+        p.text_muted.with_alpha(0.85 * alpha)
+    } else {
+        p.text_muted.with_alpha(0.45 * alpha)
+    };
+    painter.fill_rounded(thumb, thumb.width * 0.5, thumb_col);
+}

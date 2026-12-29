@@ -5,6 +5,7 @@
 //! native border hiding/coloring, and Mica/Acrylic system backdrops.
 
 pub mod config;
+pub mod dialog;
 #[cfg(windows)]
 pub mod win32;
 
@@ -20,6 +21,7 @@ use winit::window::{CursorGrabMode as WinitGrabMode, CursorIcon as WinitCursor, 
 pub use winit::window::ResizeDirection;
 
 pub use config::{ChromeMode, NativeBorder, SystemBackdrop, WindowConfig, WindowCorners};
+pub use dialog::{open_file_dialog, pick_folder_dialog, save_file_dialog, FileFilter};
 
 /// Snapshot of the operating system's accent color and light/dark preference.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -205,6 +207,7 @@ impl WindowController {
             CursorIcon::EwResize => 5,
             CursorIcon::NsResize => 6,
             CursorIcon::NotAllowed => 7,
+            CursorIcon::Crosshair => 8,
         };
         if self.last_cursor.swap(code, Ordering::Relaxed) == code {
             return;
@@ -218,8 +221,14 @@ impl WindowController {
             CursorIcon::EwResize => WinitCursor::EwResize,
             CursorIcon::NsResize => WinitCursor::NsResize,
             CursorIcon::NotAllowed => WinitCursor::NotAllowed,
+            CursorIcon::Crosshair => WinitCursor::Crosshair,
         };
         self.window.set_cursor(winit_cursor);
+    }
+
+    /// Alias for [`Self::set_cursor`] matching studio/DCC naming conventions.
+    pub fn set_cursor_icon(&self, cursor: CursorIcon) {
+        self.set_cursor(cursor);
     }
 
     /// Confines or locks the OS cursor inside the window (for infinite 3D orbit/fly/drag).
@@ -316,6 +325,43 @@ impl WindowController {
     pub fn chrome_mode(&self) -> ChromeMode {
         self.chrome_mode
     }
+
+    /// Spawns a secondary/tear-off child window (e.g., for Shader Node Editor, UV Canvas, or
+    /// Animation Timeline on a second monitor) using the provided `ActiveEventLoop`.
+    pub fn spawn_child_window(
+        &self,
+        event_loop: &winit::event_loop::ActiveEventLoop,
+        config: &WindowConfig,
+    ) -> Result<WindowController, String> {
+        let mut attrs = winit::window::Window::default_attributes()
+            .with_title(&config.title)
+            .with_inner_size(winit::dpi::LogicalSize::new(
+                config.size.width,
+                config.size.height,
+            ))
+            .with_resizable(config.resizable)
+            .with_transparent(
+                config.transparent
+                    || config.chrome == ChromeMode::RawFrameless
+                    || config.backdrop != SystemBackdrop::None,
+            )
+            .with_decorations(config.chrome != ChromeMode::RawFrameless);
+        if let Some(min) = config.min_size {
+            attrs = attrs.with_min_inner_size(winit::dpi::LogicalSize::new(min.width, min.height));
+        }
+        let child = event_loop.create_window(attrs).map_err(|e| e.to_string())?;
+        Ok(WindowController::new(Arc::new(child), config))
+    }
+}
+
+/// Convenience helper: reads UTF-8 text from the OS clipboard.
+pub fn clipboard_get_text() -> Option<String> {
+    SystemClipboard::new().get_text()
+}
+
+/// Convenience helper: writes UTF-8 text to the OS clipboard.
+pub fn clipboard_set_text(text: &str) {
+    SystemClipboard::new().set_text(text);
 }
 
 /// Helper hit-test function for standard resize edges + top caption bar.

@@ -39,13 +39,43 @@ pub enum MouseButton {
     Other(u16),
 }
 
+/// Graphics tablet / pen sample with normalized pressure and optional tilt angles.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PenEvent {
+    pub position: Point,
+    /// Normalized contact pressure in `0.0..=1.0` (`1.0` for standard mouse input).
+    pub pressure: f32,
+    /// Optional pen tilt `(tilt_x_deg, tilt_y_deg)`.
+    pub tilt: Option<(f32, f32)>,
+    pub button_down: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PointerEvent {
     Moved(Point),
     Pressed { button: MouseButton, position: Point },
     Released { button: MouseButton, position: Point },
     Wheel { delta_x: f32, delta_y: f32 },
+    Pen(PenEvent),
     Left,
+}
+
+impl PointerEvent {
+    /// Returns the normalized pressure for this pointer event (`1.0` for non-pen events).
+    pub fn pressure(&self) -> f32 {
+        match self {
+            Self::Pen(p) => p.pressure.clamp(0.0, 1.0),
+            _ => 1.0,
+        }
+    }
+
+    /// Returns the pen tilt `(tilt_x, tilt_y)` if available.
+    pub fn tilt(&self) -> Option<(f32, f32)> {
+        match self {
+            Self::Pen(p) => p.tilt,
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -72,6 +102,7 @@ pub enum CursorIcon {
     Grabbing,
     EwResize,
     NsResize,
+    Crosshair,
     NotAllowed,
 }
 

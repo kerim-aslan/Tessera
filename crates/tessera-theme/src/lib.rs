@@ -493,6 +493,7 @@ impl Theme {
             "obsidian" => Self::obsidian(),
             "glacier" => Self::glacier(),
             "ember" => Self::ember(),
+            "studio_graphite" | "graphite" => Self::studio_graphite(system_accent),
             _ => Self::from_system_color(system_accent, system_dark, pastel_filter),
         }
     }
@@ -622,6 +623,63 @@ impl Theme {
                 border_focused: palette.border_strong,
                 border_unfocused: palette.border_subtle,
                 corner_radius: 10.0,
+                resize_grip: 6.0,
+            },
+        }
+    }
+
+    /// Color-neutral dark graphite studio preset designed for 3D LookDev, shading, and material
+    /// authoring: zero color cast on surfaces with a single clean accent color.
+    pub fn studio_graphite(accent: Color) -> Self {
+        let accent = accent.with_alpha(1.0);
+        let accent_hover = accent.lerp(Color::WHITE, 0.12);
+        let on_accent = best_contrast_text(accent);
+        let palette = Palette {
+            bg_base: Color::hex(0x18181A),
+            bg_surface: Color::hex(0x202022),
+            bg_elevated: Color::hex(0x28282B),
+            bg_hover: Color::hex(0x323236),
+            bg_active: Color::hex(0x3C3C40),
+            border_subtle: Color::hexa(0xFFFFFF14),
+            border_strong: Color::hexa(0xFFFFFF29),
+            accent,
+            accent_hover,
+            accent_secondary: Color::hex(0x9A9AA0),
+            accent_mint: Color::hex(0x56A87E),
+            accent_peach: Color::hex(0xCE9154),
+            accent_sky: Color::hex(0x5A9BD4),
+            on_accent,
+            text_primary: Color::hex(0xE8E8EA),
+            text_secondary: Color::hex(0xAEAEB2),
+            text_muted: Color::hex(0x78787E),
+            success: Color::hex(0x56A87E),
+            warning: Color::hex(0xCE9154),
+            danger: Color::hex(0xD4646A),
+            danger_hover: Color::hex(0xE0747A),
+        };
+        Self {
+            is_dark: true,
+            density: Density::Compact,
+            pastel_filter: false,
+            reduced_motion: false,
+            reveal_light_default: false,
+            palette,
+            radius: RadiusTokens {
+                sm: 4.0,
+                md: 6.0,
+                lg: 10.0,
+                xl: 14.0,
+            },
+            spacing: DEFAULT_SPACING,
+            typography: DEFAULT_TYPOGRAPHY,
+            elevation: DEFAULT_ELEVATION_DARK,
+            motion: DEFAULT_MOTION,
+            chrome: ChromeTokens {
+                titlebar_height: 36.0,
+                border_width: 1.0,
+                border_focused: palette.border_strong,
+                border_unfocused: palette.border_subtle,
+                corner_radius: 8.0,
                 resize_grip: 6.0,
             },
         }

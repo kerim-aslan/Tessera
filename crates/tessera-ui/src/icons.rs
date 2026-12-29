@@ -374,6 +374,143 @@ pub fn draw_named_icon(painter: &mut Painter<'_>, name: &str, c: Point, color: C
             painter.line(Point::new(c.x - 3.2, c.y - 1.8), Point::new(c.x, c.y + 2.2), 1.4, color);
             painter.line(Point::new(c.x, c.y + 2.2), Point::new(c.x + 3.2, c.y - 1.8), 1.4, color);
         }
+        "cursor" | "select" => {
+            let tip = Point::new(c.x - 4.2, c.y - 5.6);
+            let bl = Point::new(c.x - 4.2, c.y + 5.2);
+            let notch = Point::new(c.x - 0.8, c.y + 2.0);
+            let right = Point::new(c.x + 4.0, c.y + 1.8);
+            painter.line(tip, bl, 1.4, color);
+            painter.line(tip, right, 1.4, color);
+            painter.line(bl, notch, 1.35, color);
+            painter.line(notch, right, 1.35, color);
+            painter.line(notch, Point::new(c.x + 1.6, c.y + 5.6), 1.35, color);
+        }
+        "rotate" => {
+            draw_arc(painter, c, 4.6, -FRAC_PI_2 + 0.5, TAU - FRAC_PI_2 - 0.25, 1.35, color, 12);
+            painter.line(Point::new(c.x + 2.2, c.y - 4.2), Point::new(c.x + 4.8, c.y - 4.8), 1.3, color);
+            painter.line(Point::new(c.x + 2.2, c.y - 4.2), Point::new(c.x + 2.4, c.y - 1.6), 1.3, color);
+        }
+        "scale" => {
+            painter.stroke_rounded(Rect::new(c.x - 5.2, c.y - 0.4, 5.6, 5.6), 1.0, Border::new(1.25, color));
+            painter.line(Point::new(c.x - 1.0, c.y + 1.0), Point::new(c.x + 5.0, c.y - 5.0), 1.3, color);
+            painter.line(Point::new(c.x + 5.0, c.y - 5.0), Point::new(c.x + 1.8, c.y - 5.0), 1.3, color);
+            painter.line(Point::new(c.x + 5.0, c.y - 5.0), Point::new(c.x + 5.0, c.y - 1.8), 1.3, color);
+        }
+        "cube" | "box" => {
+            let top = Point::new(c.x, c.y - 5.6);
+            let lt = Point::new(c.x - 5.2, c.y - 2.6);
+            let rt = Point::new(c.x + 5.2, c.y - 2.6);
+            let mid = Point::new(c.x, c.y + 0.2);
+            let lb = Point::new(c.x - 5.2, c.y + 3.0);
+            let rb = Point::new(c.x + 5.2, c.y + 3.0);
+            let bot = Point::new(c.x, c.y + 5.8);
+            painter.line(top, lt, 1.3, color);
+            painter.line(top, rt, 1.3, color);
+            painter.line(lt, mid, 1.25, color);
+            painter.line(rt, mid, 1.25, color);
+            painter.line(lt, lb, 1.3, color);
+            painter.line(rt, rb, 1.3, color);
+            painter.line(lb, bot, 1.3, color);
+            painter.line(rb, bot, 1.3, color);
+            painter.line(mid, bot, 1.25, color);
+        }
+        "sphere" => {
+            painter.stroke_rounded(Rect::new(c.x - 5.4, c.y - 5.4, 10.8, 10.8), 5.4, Border::new(1.3, color));
+            painter.stroke_rounded(Rect::new(c.x - 5.4, c.y - 2.2, 10.8, 4.4), 2.2, Border::new(1.1, color.with_alpha(0.75)));
+            painter.stroke_rounded(Rect::new(c.x - 2.4, c.y - 5.4, 4.8, 10.8), 2.4, Border::new(1.1, color.with_alpha(0.65)));
+        }
+        "cylinder" => {
+            painter.stroke_rounded(Rect::new(c.x - 4.6, c.y - 5.4, 9.2, 3.8), 1.9, Border::new(1.25, color));
+            painter.line(Point::new(c.x - 4.6, c.y - 3.5), Point::new(c.x - 4.6, c.y + 3.5), 1.25, color);
+            painter.line(Point::new(c.x + 4.6, c.y - 3.5), Point::new(c.x + 4.6, c.y + 3.5), 1.25, color);
+            draw_arc(painter, Point::new(c.x, c.y + 3.5), 4.6, 0.0, PI, 1.25, color, 8);
+        }
+        "sun" => {
+            painter.stroke_rounded(Rect::new(c.x - 2.6, c.y - 2.6, 5.2, 5.2), 2.6, Border::new(1.3, color));
+            for i in 0..8 {
+                let a = i as f32 * (TAU / 8.0);
+                let p0 = Point::new(c.x + a.cos() * 4.2, c.y + a.sin() * 4.2);
+                let p1 = Point::new(c.x + a.cos() * 5.8, c.y + a.sin() * 5.8);
+                painter.line(p0, p1, 1.2, color);
+            }
+        }
+        "camera" => {
+            painter.stroke_rounded(Rect::new(c.x - 5.8, c.y - 3.4, 11.6, 8.2), 1.6, Border::new(1.25, color));
+            painter.line(Point::new(c.x - 2.2, c.y - 3.4), Point::new(c.x - 1.2, c.y - 5.2), 1.2, color);
+            painter.line(Point::new(c.x - 1.2, c.y - 5.2), Point::new(c.x + 1.2, c.y - 5.2), 1.2, color);
+            painter.line(Point::new(c.x + 1.2, c.y - 5.2), Point::new(c.x + 2.2, c.y - 3.4), 1.2, color);
+            painter.stroke_rounded(Rect::new(c.x - 2.1, c.y - 1.4, 4.2, 4.2), 2.1, Border::new(1.2, color));
+        }
+        "magnet" => {
+            draw_arc(painter, Point::new(c.x, c.y + 0.5), 4.4, 0.0, PI, 1.5, color, 10);
+            painter.line(Point::new(c.x - 4.4, c.y + 0.5), Point::new(c.x - 4.4, c.y - 5.0), 1.5, color);
+            painter.line(Point::new(c.x + 4.4, c.y + 0.5), Point::new(c.x + 4.4, c.y - 5.0), 1.5, color);
+            painter.line(Point::new(c.x - 5.4, c.y - 2.6), Point::new(c.x - 3.4, c.y - 2.6), 1.3, color);
+            painter.line(Point::new(c.x + 3.4, c.y - 2.6), Point::new(c.x + 5.4, c.y - 2.6), 1.3, color);
+        }
+        "bone" => {
+            painter.line(Point::new(c.x - 3.2, c.y + 3.2), Point::new(c.x + 3.2, c.y - 3.2), 1.5, color);
+            painter.stroke_rounded(Rect::new(c.x - 5.8, c.y + 1.8, 3.6, 3.6), 1.8, Border::new(1.2, color));
+            painter.stroke_rounded(Rect::new(c.x + 2.2, c.y - 5.4, 3.6, 3.6), 1.8, Border::new(1.2, color));
+        }
+        "brush" => {
+            painter.line(Point::new(c.x - 1.2, c.y + 1.2), Point::new(c.x + 5.0, c.y - 5.0), 1.6, color);
+            painter.stroke_rounded(Rect::new(c.x - 5.6, c.y + 1.2, 4.8, 4.4), 2.0, Border::new(1.3, color));
+        }
+        "image" => {
+            painter.stroke_rounded(Rect::new(c.x - 5.6, c.y - 4.4, 11.2, 8.8), 1.6, Border::new(1.25, color));
+            painter.fill_rounded(Rect::new(c.x - 3.2, c.y - 2.4, 2.2, 2.2), 1.1, color);
+            painter.line(Point::new(c.x - 4.6, c.y + 3.4), Point::new(c.x - 1.2, c.y - 0.2), 1.2, color);
+            painter.line(Point::new(c.x - 1.2, c.y - 0.2), Point::new(c.x + 1.2, c.y + 2.0), 1.2, color);
+            painter.line(Point::new(c.x + 1.2, c.y + 2.0), Point::new(c.x + 3.2, c.y + 0.0), 1.2, color);
+            painter.line(Point::new(c.x + 3.2, c.y + 0.0), Point::new(c.x + 4.8, c.y + 3.4), 1.2, color);
+        }
+        "nodes" => {
+            painter.stroke_rounded(Rect::new(c.x - 5.6, c.y - 4.8, 3.6, 3.6), 1.8, Border::new(1.25, color));
+            painter.stroke_rounded(Rect::new(c.x + 2.0, c.y - 1.8, 3.6, 3.6), 1.8, Border::new(1.25, color));
+            painter.stroke_rounded(Rect::new(c.x - 5.6, c.y + 1.2, 3.6, 3.6), 1.8, Border::new(1.25, color));
+            painter.line(Point::new(c.x - 2.0, c.y - 3.0), Point::new(c.x + 2.0, c.y - 0.4), 1.2, color);
+            painter.line(Point::new(c.x - 2.0, c.y + 3.0), Point::new(c.x + 2.0, c.y + 0.4), 1.2, color);
+        }
+        "atom" | "physics" => {
+            painter.fill_rounded(Rect::new(c.x - 1.3, c.y - 1.3, 2.6, 2.6), 1.3, color);
+            painter.stroke_rounded(Rect::new(c.x - 5.6, c.y - 2.2, 11.2, 4.4), 2.2, Border::new(1.15, color));
+            painter.stroke_rounded(Rect::new(c.x - 2.2, c.y - 5.6, 4.4, 11.2), 2.2, Border::new(1.15, color.with_alpha(0.8)));
+        }
+        "save" => {
+            painter.stroke_rounded(Rect::new(c.x - 5.0, c.y - 5.0, 10.0, 10.0), 1.6, Border::new(1.25, color));
+            painter.stroke_rounded(Rect::new(c.x - 2.8, c.y - 5.0, 5.6, 3.4), 0.8, Border::new(1.15, color));
+            painter.stroke_rounded(Rect::new(c.x - 2.8, c.y + 0.8, 5.6, 4.2), 0.8, Border::new(1.15, color));
+        }
+        "download" => {
+            painter.line(Point::new(c.x, c.y - 5.2), Point::new(c.x, c.y + 2.2), 1.35, color);
+            painter.line(Point::new(c.x - 3.0, c.y - 0.6), Point::new(c.x, c.y + 2.4), 1.35, color);
+            painter.line(Point::new(c.x + 3.0, c.y - 0.6), Point::new(c.x, c.y + 2.4), 1.35, color);
+            painter.line(Point::new(c.x - 5.0, c.y + 4.8), Point::new(c.x + 5.0, c.y + 4.8), 1.35, color);
+        }
+        "upload" => {
+            painter.line(Point::new(c.x, c.y + 2.4), Point::new(c.x, c.y - 5.0), 1.35, color);
+            painter.line(Point::new(c.x - 3.0, c.y - 2.0), Point::new(c.x, c.y - 5.0), 1.35, color);
+            painter.line(Point::new(c.x + 3.0, c.y - 2.0), Point::new(c.x, c.y - 5.0), 1.35, color);
+            painter.line(Point::new(c.x - 5.0, c.y + 4.8), Point::new(c.x + 5.0, c.y + 4.8), 1.35, color);
+        }
+        "refresh" => {
+            draw_arc(painter, c, 4.4, 0.35, TAU - 0.65, 1.3, color, 12);
+            painter.line(Point::new(c.x + 2.4, c.y - 3.2), Point::new(c.x + 4.8, c.y - 2.4), 1.25, color);
+            painter.line(Point::new(c.x + 2.4, c.y - 3.2), Point::new(c.x + 2.8, c.y - 5.4), 1.25, color);
+        }
+        "target" => {
+            painter.stroke_rounded(Rect::new(c.x - 5.4, c.y - 5.4, 10.8, 10.8), 5.4, Border::new(1.25, color));
+            painter.stroke_rounded(Rect::new(c.x - 2.6, c.y - 2.6, 5.2, 5.2), 2.6, Border::new(1.2, color));
+            painter.fill_rounded(Rect::new(c.x - 0.9, c.y - 0.9, 1.8, 1.8), 0.9, color);
+        }
+        "wireframe" => {
+            painter.stroke_rounded(Rect::new(c.x - 5.2, c.y - 5.2, 10.4, 10.4), 1.2, Border::new(1.2, color));
+            painter.line(Point::new(c.x - 5.2, c.y - 5.2), Point::new(c.x + 5.2, c.y + 5.2), 1.1, color);
+            painter.line(Point::new(c.x + 5.2, c.y - 5.2), Point::new(c.x - 5.2, c.y + 5.2), 1.1, color);
+            painter.line(Point::new(c.x, c.y - 5.2), Point::new(c.x, c.y + 5.2), 1.0, color.with_alpha(0.7));
+            painter.line(Point::new(c.x - 5.2, c.y), Point::new(c.x + 5.2, c.y), 1.0, color.with_alpha(0.7));
+        }
         _ => {
             draw_arc(painter, c, 4.0, -FRAC_PI_2, TAU - FRAC_PI_2, 1.25, color, 12);
         }

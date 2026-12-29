@@ -30,7 +30,17 @@ pub enum RenderError {
     DeviceRequest(String),
     ShaderCompile(String),
     OffscreenReadback(String),
+    ExternalMemory(String),
     Io(String),
+}
+
+/// Platform external memory handle for zero-copy Vulkan texture import.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VulkanExternalHandle {
+    /// Windows NT `HANDLE` (`VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT`).
+    Win32Handle(usize),
+    /// Unix/Linux POSIX file descriptor (`VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT`).
+    OpaqueFd(i32),
 }
 
 impl std::fmt::Display for RenderError {
@@ -41,6 +51,7 @@ impl std::fmt::Display for RenderError {
             Self::DeviceRequest(e) => write!(f, "Failed to request GPU device: {e}"),
             Self::ShaderCompile(e) => write!(f, "Shader error: {e}"),
             Self::OffscreenReadback(e) => write!(f, "Offscreen readback error: {e}"),
+            Self::ExternalMemory(e) => write!(f, "External memory import error: {e}"),
             Self::Io(e) => write!(f, "I/O error: {e}"),
         }
     }
@@ -981,6 +992,251 @@ impl Renderer {
         }
         let tex = self.wrap_external_texture(texture, view, nearest);
         self.textures[id.0] = Some(tex);
+    }
+
+    /// Imports a zero-copy Vulkan external memory image (`OPAQUE_WIN32` NT handle on Windows or
+    /// `OPAQUE_FD` on Linux/Unix) directly into this `Renderer` as a `TextureId`.
+    ///
+    /// Returns `Err(RenderError::ExternalMemory(_))` if the active `wgpu` backend is not Vulkan
+    /// or if the format/handle type is unsupported on the current platform.
+    ///
+    /// # Safety
+    /// The caller must ensure `handle` is a valid, live exported Vulkan memory handle matching
+    /// `width`, `height`, and `format`, and that cross-API synchronization (fences/semaphores)
+    /// guarantees the producer has finished writing before Tessera samples the texture.
+    pub unsafe fn register_vulkan_external_texture(
+        &mut self,
+        handle: VulkanExternalHandle,
+        width: u32,
+        height: u32,
+        format: wgpu::TextureFormat,
+        nearest: bool,
+    ) -> Result<TextureId, RenderError> {
+        let texture = unsafe { self.import_vulkan_external_texture(handle, width, height, format)? };
+        Ok(self.register_external_texture(texture, nearest))
+    }
+
+    /// Replaces an existing external texture slot with a newly imported zero-copy Vulkan image.
+    ///
+    /// # Safety
+    /// Same safety requirements as [`Self::register_vulkan_external_texture`].
+    pub unsafe fn replace_vulkan_external_texture(
+        &mut self,
+        id: TextureId,
+        handle: VulkanExternalHandle,
+        width: u32,
+        height: u32,
+        format: wgpu::TextureFormat,
+        nearest: bool,
+    ) -> Result<(), RenderError> {
+        let texture = unsafe { self.import_vulkan_external_texture(handle, width, height, format)? };
+        self.replace_external_texture(id, texture, nearest);
+        Ok(())
+    }
+
+    unsafe fn import_vulkan_external_texture(
+        &self,
+        handle: VulkanExternalHandle,
+        width: u32,
+        height: u32,
+        format: wgpu::TextureFormat,
+    ) -> Result<wgpu::Texture, RenderError> {
+        use ash::vk;
+
+        if width == 0 || height == 0 {
+            return Err(RenderError::ExternalMemory("Texture dimensions must be > 0".into()));
+        }
+
+        let vk_format = match format {
+            wgpu::TextureFormat::Rgba8Unorm => vk::Format::R8G8B8A8_UNORM,
+            wgpu::TextureFormat::Rgba8UnormSrgb => vk::Format::R8G8B8A8_SRGB,
+            wgpu::TextureFormat::Bgra8Unorm => vk::Format::B8G8R8A8_UNORM,
+            wgpu::TextureFormat::Bgra8UnormSrgb => vk::Format::B8G8R8A8_SRGB,
+            wgpu::TextureFormat::Rgba16Float => vk::Format::R16G16B16A16_SFLOAT,
+            wgpu::TextureFormat::Rgba32Float => vk::Format::R32G32B32A32_SFLOAT,
+            other => {
+                return Err(RenderError::ExternalMemory(format!(
+                    "Unsupported external texture format: {other:?}"
+                )));
+            }
+        };
+
+        let hal_tex: wgpu::hal::vulkan::Texture = unsafe {
+            self.device.as_hal::<wgpu::hal::api::Vulkan, _, _>(|hal_dev| {
+                let Some(hal_dev) = hal_dev else {
+                    return Err(RenderError::ExternalMemory(
+                        "Active wgpu backend is not Vulkan".into(),
+                    ));
+                };
+                let raw_dev = hal_dev.raw_device();
+                let raw_inst = hal_dev.shared_instance().raw_instance();
+                let phys_dev = hal_dev.raw_physical_device();
+
+                #[cfg(windows)]
+                let (handle_type, raw_handle) = match handle {
+                    VulkanExternalHandle::Win32Handle(h) => {
+                        (vk::ExternalMemoryHandleTypeFlags::OPAQUE_WIN32, h)
+                    }
+                    VulkanExternalHandle::OpaqueFd(_) => {
+                        return Err(RenderError::ExternalMemory(
+                            "OPAQUE_FD handles are not supported on Windows; pass Win32Handle".into(),
+                        ));
+                    }
+                };
+                #[cfg(unix)]
+                let (handle_type, raw_fd) = match handle {
+                    VulkanExternalHandle::OpaqueFd(fd) => {
+                        (vk::ExternalMemoryHandleTypeFlags::OPAQUE_FD, fd)
+                    }
+                    VulkanExternalHandle::Win32Handle(_) => {
+                        return Err(RenderError::ExternalMemory(
+                            "Win32Handle is not supported on Unix; pass OpaqueFd".into(),
+                        ));
+                    }
+                };
+                #[cfg(not(any(windows, unix)))]
+                {
+                    let _ = handle;
+                    return Err(RenderError::ExternalMemory(
+                        "Vulkan external memory import is unsupported on this OS".into(),
+                    ));
+                }
+
+                let mut ext_info =
+                    vk::ExternalMemoryImageCreateInfo::default().handle_types(handle_type);
+                let img_info = vk::ImageCreateInfo::default()
+                    .push_next(&mut ext_info)
+                    .image_type(vk::ImageType::TYPE_2D)
+                    .format(vk_format)
+                    .extent(vk::Extent3D {
+                        width,
+                        height,
+                        depth: 1,
+                    })
+                    .mip_levels(1)
+                    .array_layers(1)
+                    .samples(vk::SampleCountFlags::TYPE_1)
+                    .tiling(vk::ImageTiling::OPTIMAL)
+                    .usage(
+                        vk::ImageUsageFlags::SAMPLED
+                            | vk::ImageUsageFlags::COLOR_ATTACHMENT
+                            | vk::ImageUsageFlags::TRANSFER_SRC
+                            | vk::ImageUsageFlags::TRANSFER_DST,
+                    )
+                    .sharing_mode(vk::SharingMode::EXCLUSIVE)
+                    .initial_layout(vk::ImageLayout::UNDEFINED);
+
+                let image = raw_dev
+                    .create_image(&img_info, None)
+                    .map_err(|e| RenderError::ExternalMemory(format!("vkCreateImage failed: {e}")))?;
+
+                let reqs = raw_dev.get_image_memory_requirements(image);
+                let mem_props = raw_inst.get_physical_device_memory_properties(phys_dev);
+                let mut chosen_type: Option<u32> = None;
+                for i in 0..mem_props.memory_type_count {
+                    let allowed = (reqs.memory_type_bits & (1 << i)) != 0;
+                    if !allowed {
+                        continue;
+                    }
+                    let flags = mem_props.memory_types[i as usize].property_flags;
+                    if flags.contains(vk::MemoryPropertyFlags::DEVICE_LOCAL) {
+                        chosen_type = Some(i);
+                        break;
+                    }
+                    if chosen_type.is_none() {
+                        chosen_type = Some(i);
+                    }
+                }
+                let Some(mem_type_idx) = chosen_type else {
+                    raw_dev.destroy_image(image, None);
+                    return Err(RenderError::ExternalMemory(
+                        "No compatible Vulkan memory type for external image".into(),
+                    ));
+                };
+
+                #[cfg(windows)]
+                let mut import_info = vk::ImportMemoryWin32HandleInfoKHR::default()
+                    .handle_type(handle_type)
+                    .handle(raw_handle as vk::HANDLE);
+                #[cfg(unix)]
+                let mut import_info = vk::ImportMemoryFdInfoKHR::default()
+                    .handle_type(handle_type)
+                    .fd(raw_fd);
+
+                let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().image(image);
+                let alloc_info = vk::MemoryAllocateInfo::default()
+                    .push_next(&mut import_info)
+                    .push_next(&mut dedicated)
+                    .allocation_size(reqs.size)
+                    .memory_type_index(mem_type_idx);
+
+                let memory = match raw_dev.allocate_memory(&alloc_info, None) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        raw_dev.destroy_image(image, None);
+                        return Err(RenderError::ExternalMemory(format!(
+                            "vkAllocateMemory (import) failed: {e}"
+                        )));
+                    }
+                };
+
+                if let Err(e) = raw_dev.bind_image_memory(image, memory, 0) {
+                    raw_dev.free_memory(memory, None);
+                    raw_dev.destroy_image(image, None);
+                    return Err(RenderError::ExternalMemory(format!(
+                        "vkBindImageMemory failed: {e}"
+                    )));
+                }
+
+                let hal_desc = wgpu::hal::TextureDescriptor {
+                    label: Some("tessera_vulkan_external_texture"),
+                    size: wgpu::Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: wgpu::hal::TextureUses::RESOURCE | wgpu::hal::TextureUses::COLOR_TARGET,
+                    memory_flags: wgpu::hal::MemoryFlags::empty(),
+                    view_formats: vec![],
+                };
+
+                let dev_clone = raw_dev.clone();
+                let drop_cb: wgpu::hal::DropCallback = Box::new(move || {
+                    dev_clone.destroy_image(image, None);
+                    dev_clone.free_memory(memory, None);
+                });
+
+                Ok(wgpu::hal::vulkan::Device::texture_from_raw(
+                    image,
+                    &hal_desc,
+                    Some(drop_cb),
+                ))
+            })
+        }?;
+
+        let wgpu_desc = wgpu::TextureDescriptor {
+            label: Some("tessera_vulkan_external_texture"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        };
+
+        Ok(unsafe {
+            self.device
+                .create_texture_from_hal::<wgpu::hal::api::Vulkan>(hal_tex, &wgpu_desc)
+        })
     }
 
     /// Allocates a new RGBA8 GPU texture (reusing freed slots). Set `nearest = true` for pixel art.

@@ -849,3 +849,155 @@ pub fn draw_wizard_steps(
         );
     }
 }
+
+// ============================================================================
+// Automatic Tooltip & Shortcut Badge Manager (350–400ms hover delay)
+// ============================================================================
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TooltipItem {
+    pub id: String,
+    pub title: String,
+    pub shortcut: Option<String>,
+    pub anchor: Rect,
+}
+
+impl TooltipItem {
+    pub fn new(
+        id: impl Into<String>,
+        title: impl Into<String>,
+        shortcut: Option<impl Into<String>>,
+        anchor: Rect,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            shortcut: shortcut.map(Into::into),
+            anchor,
+        }
+    }
+}
+
+/// Lightweight hover-delay tooltip manager displaying `"Title  [Shortcut]"` badges.
+#[derive(Debug, Clone)]
+pub struct TooltipManager {
+    pub delay_secs: f32,
+    hovered_id: Option<String>,
+    hover_elapsed: f32,
+    active_item: Option<TooltipItem>,
+}
+
+impl Default for TooltipManager {
+    fn default() -> Self {
+        Self::new(0.38)
+    }
+}
+
+impl TooltipManager {
+    pub fn new(delay_secs: f32) -> Self {
+        Self {
+            delay_secs: delay_secs.max(0.0),
+            hovered_id: None,
+            hover_elapsed: 0.0,
+            active_item: None,
+        }
+    }
+
+    /// Advances hover timer for the currently hovered tooltip candidate.
+    pub fn update(&mut self, dt: f32, hovered: Option<TooltipItem>) {
+        let Some(item) = hovered else {
+            self.hovered_id = None;
+            self.hover_elapsed = 0.0;
+            self.active_item = None;
+            return;
+        };
+        if self.hovered_id.as_deref() == Some(item.id.as_str()) {
+            self.hover_elapsed += dt.max(0.0);
+        } else {
+            self.hovered_id = Some(item.id.clone());
+            self.hover_elapsed = 0.0;
+        }
+        self.active_item = Some(item);
+    }
+
+    /// Returns the visible tooltip and its fade-in progress `0.0..=1.0`, if past the hover delay.
+    pub fn visible(&self) -> Option<(&TooltipItem, f32)> {
+        if self.hover_elapsed < self.delay_secs {
+            return None;
+        }
+        let item = self.active_item.as_ref()?;
+        let fade = ((self.hover_elapsed - self.delay_secs) / 0.12).clamp(0.0, 1.0);
+        Some((item, fade))
+    }
+}
+
+/// Renders an active tooltip badge (`Title  [Shortcut]`) positioned cleanly near its anchor.
+pub fn draw_tooltip_badge(
+    painter: &mut Painter<'_>,
+    manager: &TooltipManager,
+    viewport: Size,
+    theme: &Theme,
+) {
+    let Some((item, alpha)) = manager.visible() else {
+        return;
+    };
+    if alpha <= 0.02 {
+        return;
+    }
+    let p = &theme.palette;
+    let title_w = painter.measure_text(&item.title, 11.4, FontKind::Regular);
+    let sc_w = item
+        .shortcut
+        .as_deref()
+        .map(|s| painter.measure_text(s, 9.6, FontKind::Mono) + 12.0 + 8.0)
+        .unwrap_or(0.0);
+    let w = (title_w + sc_w + 18.0).clamp(44.0, 320.0);
+    let h = 26.0;
+
+    let mut x = item.anchor.center().x - w * 0.5;
+    let mut y = item.anchor.bottom() + 6.0;
+    if y + h > viewport.height - 6.0 {
+        y = item.anchor.y - h - 6.0;
+    }
+    x = x.clamp(6.0, (viewport.width - w - 6.0).max(6.0));
+    y = y.clamp(6.0, (viewport.height - h - 6.0).max(6.0));
+    let card = Rect::new(x, y, w, h);
+
+    painter.shadow(
+        card,
+        6.0,
+        Shadow::elevation(
+            10.0,
+            3.0,
+            Color::BLACK.with_alpha((if theme.is_dark { 0.40 } else { 0.14 }) * alpha),
+        ),
+    );
+    painter
+        .quad(card)
+        .fill(p.bg_elevated.mul_alpha(alpha))
+        .border(1.0, p.border_strong.mul_alpha(alpha))
+        .radius(6.0)
+        .draw();
+
+    painter.text_left_center(
+        &item.title,
+        Rect::new(card.x + 9.0, card.y, title_w + 4.0, card.height),
+        11.4,
+        p.text_primary.mul_alpha(alpha),
+        FontKind::Regular,
+    );
+    if let Some(sc) = &item.shortcut {
+        let badge_w = painter.measure_text(sc, 9.6, FontKind::Mono) + 10.0;
+        let sr = Rect::new(card.right() - badge_w - 6.0, card.y + 4.0, badge_w, 18.0);
+        draw_kbd_pill(
+            painter,
+            sr,
+            sc,
+            9.6,
+            p.bg_surface,
+            p.border_strong,
+            p.text_secondary,
+            alpha,
+        );
+    }
+}
