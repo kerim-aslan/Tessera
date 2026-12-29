@@ -2,7 +2,31 @@
 
 use std::sync::{Arc, Mutex};
 
-use crate::{CursorIcon, Size};
+use crate::{CursorGrabMode, CursorIcon, Size};
+
+/// Preferred GPU graphics backend for `tessera-render`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum GpuBackend {
+    /// Let Tessera choose the fastest backend for the current platform/window
+    /// (respects the `TESSERA_BACKEND` environment variable if set).
+    #[default]
+    Auto,
+    Vulkan,
+    Dx12,
+    Gl,
+    Primary,
+}
+
+/// Swapchain presentation mode for `tessera-render`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum PresentMode {
+    #[default]
+    AutoVsync,
+    AutoNoVsync,
+    Fifo,
+    Mailbox,
+    Immediate,
+}
 
 /// Platform-agnostic clipboard access (UTF-8 text).
 ///
@@ -54,6 +78,10 @@ impl ClipboardProvider for MemoryClipboard {
 /// Prevents OS-specific window handles or Win32 types from leaking into `tessera-ui`.
 pub trait PlatformWindow: Send + Sync {
     fn set_cursor(&self, cursor: CursorIcon);
+    fn set_cursor_grab(&self, _mode: CursorGrabMode) -> Result<(), String> {
+        Ok(())
+    }
+    fn set_cursor_visible(&self, _visible: bool) {}
     fn set_title(&self, title: &str);
     fn minimize(&self);
     fn is_maximized(&self) -> bool;

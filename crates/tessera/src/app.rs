@@ -4,19 +4,22 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use tessera_core::{
-    FileDropEvent, ImeEvent, Key, KeyState, Modifiers, MouseButton, Point, PointerEvent, Size,
-    TextMeasurer,
+    DeviceEvent, FileDropEvent, ImeEvent, Key, KeyState, Modifiers, MouseButton, Point,
+    PointerEvent, Size, TextMeasurer,
 };
-use tessera_render::{DrawList, FontAtlas, Painter, Renderer};
+use tessera_render::{DrawList, FontAtlas, Painter, Renderer, RendererConfig};
 use tessera_window::{
     query_system_appearance, ChromeMode, SystemAppearance, SystemBackdrop, WindowConfig,
     WindowController,
 };
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{ElementState, Ime, MouseButton as WinitButton, MouseScrollDelta, WindowEvent};
+use winit::event::{
+    DeviceEvent as WinitDeviceEvent, DeviceId, ElementState, Ime, MouseButton as WinitButton,
+    MouseScrollDelta, WindowEvent,
+};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{Key as WinitKey, NamedKey};
+use winit::keyboard::{Key as WinitKey, KeyCode, NamedKey, PhysicalKey};
 use winit::window::{Window, WindowId};
 
 /// Per-frame state passed into `TesseraApp::update` and `TesseraApp::render`.
@@ -56,6 +59,9 @@ pub trait TesseraApp {
     fn init(&mut self, _window: &WindowController, _renderer: &mut Renderer) {}
 
     fn on_pointer(&mut self, _event: PointerEvent, _window: &WindowController) {}
+
+    /// Called for raw OS device events (e.g. unclipped `MouseMotion` deltas for 3D orbit/fly).
+    fn on_device(&mut self, _event: DeviceEvent, _window: &WindowController) {}
 
     fn on_key(&mut self, _key: Key, _state: KeyState, _window: &WindowController) {}
 
@@ -164,9 +170,13 @@ impl<A: TesseraApp> ApplicationHandler for Runner<A> {
 
         let controller = WindowController::new(window.clone(), &self.config);
         let t_ctrl = t0.elapsed();
-        let mut renderer = Renderer::new_with_font_handle(
+        let mut renderer = Renderer::new_with_config(
             window.clone(),
-            transparent,
+            RendererConfig {
+                transparent,
+                backend: self.config.backend,
+                present_mode: self.config.present_mode,
+            },
             self.font_handle.take(),
         )
         .expect("Failed to initialize wgpu renderer");
@@ -359,21 +369,45 @@ impl<A: TesseraApp> ApplicationHandler for Runner<A> {
                     ElementState::Pressed => KeyState::Pressed,
                     ElementState::Released => KeyState::Released,
                 };
-                let key = match event.logical_key {
-                    WinitKey::Named(NamedKey::Escape) => Key::Escape,
-                    WinitKey::Named(NamedKey::Enter) => Key::Enter,
-                    WinitKey::Named(NamedKey::Space) => Key::Space,
-                    WinitKey::Named(NamedKey::Tab) => Key::Tab,
-                    WinitKey::Named(NamedKey::Backspace) => Key::Backspace,
-                    WinitKey::Named(NamedKey::Delete) => Key::Delete,
-                    WinitKey::Named(NamedKey::Home) => Key::Home,
-                    WinitKey::Named(NamedKey::End) => Key::End,
-                    WinitKey::Named(NamedKey::ArrowUp) => Key::ArrowUp,
-                    WinitKey::Named(NamedKey::ArrowDown) => Key::ArrowDown,
-                    WinitKey::Named(NamedKey::ArrowLeft) => Key::ArrowLeft,
-                    WinitKey::Named(NamedKey::ArrowRight) => Key::ArrowRight,
-                    WinitKey::Character(s) => Key::Character(s.to_string()),
-                    _ => Key::Unknown,
+                let key = match event.physical_key {
+                    PhysicalKey::Code(KeyCode::Numpad0) => Key::Numpad0,
+                    PhysicalKey::Code(KeyCode::Numpad1) => Key::Numpad1,
+                    PhysicalKey::Code(KeyCode::Numpad2) => Key::Numpad2,
+                    PhysicalKey::Code(KeyCode::Numpad3) => Key::Numpad3,
+                    PhysicalKey::Code(KeyCode::Numpad4) => Key::Numpad4,
+                    PhysicalKey::Code(KeyCode::Numpad5) => Key::Numpad5,
+                    PhysicalKey::Code(KeyCode::Numpad6) => Key::Numpad6,
+                    PhysicalKey::Code(KeyCode::Numpad7) => Key::Numpad7,
+                    PhysicalKey::Code(KeyCode::Numpad8) => Key::Numpad8,
+                    PhysicalKey::Code(KeyCode::Numpad9) => Key::Numpad9,
+                    _ => match event.logical_key {
+                        WinitKey::Named(NamedKey::Escape) => Key::Escape,
+                        WinitKey::Named(NamedKey::Enter) => Key::Enter,
+                        WinitKey::Named(NamedKey::Space) => Key::Space,
+                        WinitKey::Named(NamedKey::Tab) => Key::Tab,
+                        WinitKey::Named(NamedKey::Backspace) => Key::Backspace,
+                        WinitKey::Named(NamedKey::Delete) => Key::Delete,
+                        WinitKey::Named(NamedKey::Home) => Key::Home,
+                        WinitKey::Named(NamedKey::End) => Key::End,
+                        WinitKey::Named(NamedKey::ArrowUp) => Key::ArrowUp,
+                        WinitKey::Named(NamedKey::ArrowDown) => Key::ArrowDown,
+                        WinitKey::Named(NamedKey::ArrowLeft) => Key::ArrowLeft,
+                        WinitKey::Named(NamedKey::ArrowRight) => Key::ArrowRight,
+                        WinitKey::Named(NamedKey::F1) => Key::F(1),
+                        WinitKey::Named(NamedKey::F2) => Key::F(2),
+                        WinitKey::Named(NamedKey::F3) => Key::F(3),
+                        WinitKey::Named(NamedKey::F4) => Key::F(4),
+                        WinitKey::Named(NamedKey::F5) => Key::F(5),
+                        WinitKey::Named(NamedKey::F6) => Key::F(6),
+                        WinitKey::Named(NamedKey::F7) => Key::F(7),
+                        WinitKey::Named(NamedKey::F8) => Key::F(8),
+                        WinitKey::Named(NamedKey::F9) => Key::F(9),
+                        WinitKey::Named(NamedKey::F10) => Key::F(10),
+                        WinitKey::Named(NamedKey::F11) => Key::F(11),
+                        WinitKey::Named(NamedKey::F12) => Key::F(12),
+                        WinitKey::Character(s) => Key::Character(s.to_string()),
+                        _ => Key::Unknown,
+                    },
                 };
                 self.app.on_key(key, state, controller);
                 controller.request_redraw();
@@ -462,6 +496,30 @@ impl<A: TesseraApp> ApplicationHandler for Runner<A> {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn device_event(
+        &mut self,
+        _event_loop: &ActiveEventLoop,
+        _device_id: DeviceId,
+        event: WinitDeviceEvent,
+    ) {
+        if !self.focused {
+            return;
+        }
+        let Some(controller) = self.controller.as_ref() else {
+            return;
+        };
+        if let WinitDeviceEvent::MouseMotion { delta: (dx, dy) } = event {
+            self.app.on_device(
+                DeviceEvent::MouseMotion {
+                    delta_x: dx,
+                    delta_y: dy,
+                },
+                controller,
+            );
+            controller.request_redraw();
         }
     }
 

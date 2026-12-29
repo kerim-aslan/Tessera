@@ -324,6 +324,16 @@ impl TessRuntime {
         self.viewports.get(name).copied()
     }
 
+    /// Returns the laid-out `Rect` of a live node by its generational `NodeId`.
+    pub fn node_rect(&self, id: NodeId) -> Option<Rect> {
+        self.tree.get(id).map(|n| n.rect)
+    }
+
+    /// Returns the laid-out `Rect` of a live node by its declarative `.tess` `id` string.
+    pub fn node_rect_by_id(&self, id: &str) -> Option<Rect> {
+        self.tree.by_id(id).and_then(|nid| self.node_rect(nid))
+    }
+
     pub fn local_state(&self, name: &str) -> Option<&UiValue> {
         self.tree.resolve_local(self.tree.root_scope(), name)
     }
@@ -4313,6 +4323,9 @@ let crate::tree::CommandPaletteState { items, query, highlighted, .. } = _bx.as_
                         consumed = false;
                     }
                 }
+                k if !ctrl && !alt && k.numpad_digit().is_some() => {
+                    changed = edit.insert_text(value, k.numpad_digit().unwrap());
+                }
                 _ => consumed = false,
             }
 
@@ -4793,6 +4806,10 @@ let crate::tree::ContextMenuState { items, highlighted, .. } = _bx.as_mut();
                                 Key::ArrowDown => "Down".to_string(),
                                 Key::ArrowLeft => "Left".to_string(),
                                 Key::ArrowRight => "Right".to_string(),
+                                Key::F(n) => format!("F{n}"),
+                                k if k.numpad_digit().is_some() => {
+                                    format!("Numpad{}", k.numpad_digit().unwrap())
+                                }
                                 Key::Character(c) => c.to_uppercase(),
                                 _ => return true,
                             };

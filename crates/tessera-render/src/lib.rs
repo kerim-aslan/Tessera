@@ -8,6 +8,8 @@ pub mod text;
 
 pub use painter::{DrawList, Painter, QuadBuilder, TextureId};
 pub use png::{encode_png_rgba, write_png_rgba};
-pub use renderer::{RenderError, Renderer};
+pub use renderer::{RenderError, Renderer, RendererConfig};
 pub use shader::{ShaderId, ShaderParams, CUSTOM_SHADER_PRELUDE};
+pub use tessera_core::{GpuBackend, PresentMode};
 pub use text::{FontAtlas, FontKind};
+pub use wgpu;

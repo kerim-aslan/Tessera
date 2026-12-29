@@ -402,6 +402,15 @@ mod tests {
             rt.tree.get(mid).unwrap().widget,
             WidgetKind::Custom { ref name, .. } if name == "meter"
         ));
+        let rect = rt.node_rect(mid).expect("custom widget rect should exist");
+        assert!((rect.width - 120.0).abs() < 1e-3);
+        assert!((rect.height - 24.0).abs() < 1e-3);
+        assert_eq!(rt.node_rect_by_id("m1"), Some(rect));
+        let stale = NodeId {
+            index: mid.index,
+            generation: mid.generation + 1,
+        };
+        assert_eq!(rt.node_rect(stale), None);
     }
 
     #[test]

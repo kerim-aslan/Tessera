@@ -15,7 +15,8 @@ use tessera_core::MemoryClipboard;
 use tessera_core::{
     ClipboardProvider, Color, CursorIcon, HitTestRegion, PlatformWindow, Point, Size,
 };
-use winit::window::{CursorIcon as WinitCursor, Window};
+pub use tessera_core::{CursorGrabMode, GpuBackend, PresentMode};
+use winit::window::{CursorGrabMode as WinitGrabMode, CursorIcon as WinitCursor, Window};
 
 pub use config::{ChromeMode, NativeBorder, SystemBackdrop, WindowConfig, WindowCorners};
 
@@ -206,6 +207,23 @@ impl WindowController {
         self.window.set_cursor(winit_cursor);
     }
 
+    /// Confines or locks the OS cursor inside the window (for infinite 3D orbit/fly/drag).
+    pub fn set_cursor_grab(&self, mode: CursorGrabMode) -> Result<(), String> {
+        let winit_mode = match mode {
+            CursorGrabMode::None => WinitGrabMode::None,
+            CursorGrabMode::Confined => WinitGrabMode::Confined,
+            CursorGrabMode::Locked => WinitGrabMode::Locked,
+        };
+        self.window
+            .set_cursor_grab(winit_mode)
+            .map_err(|e| e.to_string())
+    }
+
+    /// Shows or hides the OS mouse cursor over the window.
+    pub fn set_cursor_visible(&self, visible: bool) {
+        self.window.set_cursor_visible(visible);
+    }
+
     /// Controls the Windows 11 1px native DWM border (`Hidden`, `SystemDefault`, or custom `Color`).
     pub fn set_native_border(&self, border: NativeBorder) {
         #[cfg(windows)]
@@ -353,6 +371,14 @@ impl WindowController {
 impl PlatformWindow for WindowController {
     fn set_cursor(&self, cursor: CursorIcon) {
         WindowController::set_cursor(self, cursor);
+    }
+
+    fn set_cursor_grab(&self, mode: CursorGrabMode) -> Result<(), String> {
+        WindowController::set_cursor_grab(self, mode)
+    }
+
+    fn set_cursor_visible(&self, visible: bool) {
+        WindowController::set_cursor_visible(self, visible);
     }
 
     fn set_title(&self, title: &str) {

@@ -16,11 +16,14 @@ pub mod prelude {
     pub use crate::app::{run, FrameContext, TesseraApp};
     pub use tessera_anim::{Easing, Spring, SpringConfig, Tween};
     pub use tessera_core::{
-        Border, BoxConstraints, Color, CornerRadius, CursorIcon, Edges, FallbackTextMeasurer,
-        FontKind, Gradient, HitTestRegion, ImeEvent, Key, KeyState, Modifiers, MouseButton, Point,
-        PointerEvent, Rect, Shadow, Size, TextMeasurer, TextMetrics,
+        Border, BoxConstraints, Color, CornerRadius, CursorGrabMode, CursorIcon, DeviceEvent,
+        Edges, FallbackTextMeasurer, FontKind, GpuBackend, Gradient, HitTestRegion, ImeEvent, Key,
+        KeyState, Modifiers, MouseButton, Point, PointerEvent, PresentMode, Rect, Shadow, Size,
+        TextMeasurer, TextMetrics,
     };
-    pub use tessera_render::{DrawList, Painter, Renderer, ShaderId, ShaderParams, TextureId};
+    pub use tessera_render::{
+        DrawList, Painter, Renderer, RendererConfig, ShaderId, ShaderParams, TextureId,
+    };
     pub use tessera_theme::{Density, ElevationLevel, MaterialKind, Theme, ThemeColorSource};
     pub use tessera_ui::{
         ActionEvent, Bindings, CustomWidget, HitRegionSnapshot, NavItem, NodeId, TessRuntime,

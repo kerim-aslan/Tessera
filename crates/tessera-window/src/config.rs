@@ -1,6 +1,7 @@
 //! Window configuration options including Windows DWM chrome and border control.
 
 use tessera_core::{Color, Size};
+pub use tessera_core::{GpuBackend, PresentMode};
 
 /// How the OS window frame is constructed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -77,6 +78,8 @@ pub struct WindowConfig {
     pub dark_mode: bool,
     pub transparent: bool,
     pub resizable: bool,
+    pub backend: GpuBackend,
+    pub present_mode: PresentMode,
 }
 
 impl Default for WindowConfig {
@@ -92,6 +95,8 @@ impl Default for WindowConfig {
             dark_mode: true,
             transparent: false,
             resizable: true,
+            backend: GpuBackend::Auto,
+            present_mode: PresentMode::AutoVsync,
         }
     }
 }
@@ -143,11 +148,21 @@ impl WindowConfig {
         self.transparent = transparent;
         self
     }
+
+    pub fn with_backend(mut self, backend: GpuBackend) -> Self {
+        self.backend = backend;
+        self
+    }
+
+    pub fn with_present_mode(mut self, present_mode: PresentMode) -> Self {
+        self.present_mode = present_mode;
+        self
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::WindowCorners;
+    use super::{GpuBackend, PresentMode, WindowConfig, WindowCorners};
 
     #[test]
     fn logical_radius_matches_win11_dwm_and_forces_square_when_snapped_or_maximized() {
@@ -159,5 +174,18 @@ mod tests {
         assert_eq!(WindowCorners::Round.logical_radius(true), 0.0);
         assert_eq!(WindowCorners::RoundSmall.logical_radius(true), 0.0);
         assert_eq!(WindowCorners::Default.logical_radius(true), 0.0);
+    }
+
+    #[test]
+    fn backend_and_present_mode_defaults_and_builders() {
+        let cfg = WindowConfig::default();
+        assert_eq!(cfg.backend, GpuBackend::Auto);
+        assert_eq!(cfg.present_mode, PresentMode::AutoVsync);
+
+        let custom = WindowConfig::new("Viewport")
+            .with_backend(GpuBackend::Vulkan)
+            .with_present_mode(PresentMode::Mailbox);
+        assert_eq!(custom.backend, GpuBackend::Vulkan);
+        assert_eq!(custom.present_mode, PresentMode::Mailbox);
     }
 }

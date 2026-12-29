@@ -12,8 +12,16 @@ use crate::shader::{
     ShaderId, TexturedInstance, CUSTOM_SHADER_PRELUDE, RADIAL_TRANSITION_WGSL, SDF_LINE_WGSL,
     SDF_QUAD_WGSL, TEXTURED_QUAD_WGSL,
 };
-use tessera_core::Point;
+use tessera_core::{GpuBackend, Point, PresentMode};
 use crate::text::{FontAtlas, ATLAS_SIZE};
+
+/// Configuration for initializing a windowed `Renderer`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RendererConfig {
+    pub transparent: bool,
+    pub backend: GpuBackend,
+    pub present_mode: PresentMode,
+}
 
 #[derive(Debug)]
 pub enum RenderError {
@@ -80,6 +88,7 @@ enum RenderTarget {
         surface: wgpu::Surface<'static>,
         config: wgpu::SurfaceConfiguration,
         supported_alpha_modes: Vec<wgpu::CompositeAlphaMode>,
+        supported_present_modes: Vec<wgpu::PresentMode>,
     },
     Offscreen {
         texture: wgpu::Texture,
@@ -117,6 +126,7 @@ impl RadialTransitionState {
 
 pub struct Renderer {
     target: RenderTarget,
+    adapter: wgpu::Adapter,
     device: wgpu::Device,
     queue: wgpu::Queue,
     format: wgpu::TextureFormat,
@@ -169,31 +179,40 @@ pub struct Renderer {
     frame_batches: Vec<Batch>,
 }
 
-fn create_fast_instance(transparent: bool) -> wgpu::Instance {
-    // Allow explicit backend override via `TESSERA_BACKEND=gl|dx12|vk|primary`.
-    let backends = match std::env::var("TESSERA_BACKEND").as_deref() {
-        Ok("gl") | Ok("opengl") => wgpu::Backends::GL,
-        Ok("dx12") => wgpu::Backends::DX12,
-        Ok("vk") | Ok("vulkan") => wgpu::Backends::VULKAN,
-        Ok("primary") => wgpu::Backends::PRIMARY,
-        _ => {
-            #[cfg(windows)]
-            {
-                // On Windows opaque windows (the common case), native WGL (`Backends::GL`)
-                // attaches directly to the active desktop GPU in ~90ms without enumerating
-                // DXGI adapters or waking a sleeping Optimus/hybrid discrete GPU (~2,000ms
-                // hardware stall in DX12). Transparent Mica/Acrylic/frameless-alpha windows
-                // keep DX12 for DWM DirectComposition `PreMultiplied` alpha.
-                if transparent {
-                    wgpu::Backends::DX12
-                } else {
-                    wgpu::Backends::GL
+fn create_fast_instance(transparent: bool, backend: GpuBackend) -> wgpu::Instance {
+    // Explicit `WindowConfig` / `RendererConfig` backend takes priority over env var and default.
+    let backends = match backend {
+        GpuBackend::Vulkan => wgpu::Backends::VULKAN,
+        GpuBackend::Dx12 => wgpu::Backends::DX12,
+        GpuBackend::Gl => wgpu::Backends::GL,
+        GpuBackend::Primary => wgpu::Backends::PRIMARY,
+        GpuBackend::Auto => {
+            // Allow explicit backend override via `TESSERA_BACKEND=gl|dx12|vk|primary`.
+            match std::env::var("TESSERA_BACKEND").as_deref() {
+                Ok("gl") | Ok("opengl") => wgpu::Backends::GL,
+                Ok("dx12") => wgpu::Backends::DX12,
+                Ok("vk") | Ok("vulkan") => wgpu::Backends::VULKAN,
+                Ok("primary") => wgpu::Backends::PRIMARY,
+                _ => {
+                    #[cfg(windows)]
+                    {
+                        // On Windows opaque windows (the common case), native WGL (`Backends::GL`)
+                        // attaches directly to the active desktop GPU in ~90ms without enumerating
+                        // DXGI adapters or waking a sleeping Optimus/hybrid discrete GPU (~2,000ms
+                        // hardware stall in DX12). Transparent Mica/Acrylic/frameless-alpha windows
+                        // keep DX12 for DWM DirectComposition `PreMultiplied` alpha.
+                        if transparent {
+                            wgpu::Backends::DX12
+                        } else {
+                            wgpu::Backends::GL
+                        }
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        let _ = transparent;
+                        wgpu::Backends::PRIMARY
+                    }
                 }
-            }
-            #[cfg(not(windows))]
-            {
-                let _ = transparent;
-                wgpu::Backends::PRIMARY
             }
         }
     };
@@ -233,7 +252,14 @@ fn profiling_enabled() -> bool {
 
 impl Renderer {
     pub fn new(window: Arc<Window>, transparent: bool) -> Result<Self, RenderError> {
-        Self::new_with_font_handle(window, transparent, None)
+        Self::new_with_config(
+            window,
+            RendererConfig {
+                transparent,
+                ..Default::default()
+            },
+            None,
+        )
     }
 
     /// Initializes the GPU renderer, optionally reusing a `FontAtlas` already loading on a
@@ -243,6 +269,23 @@ impl Renderer {
         transparent: bool,
         font_handle: Option<std::thread::JoinHandle<FontAtlas>>,
     ) -> Result<Self, RenderError> {
+        Self::new_with_config(
+            window,
+            RendererConfig {
+                transparent,
+                ..Default::default()
+            },
+            font_handle,
+        )
+    }
+
+    /// Initializes the GPU renderer with explicit transparency, backend, and present mode settings.
+    pub fn new_with_config(
+        window: Arc<Window>,
+        renderer_config: RendererConfig,
+        font_handle: Option<std::thread::JoinHandle<FontAtlas>>,
+    ) -> Result<Self, RenderError> {
+        let transparent = renderer_config.transparent;
         let prof = profiling_enabled();
         let t0 = std::time::Instant::now();
         let size = window.inner_size();
@@ -253,7 +296,7 @@ impl Renderer {
         let font_handle = font_handle.unwrap_or_else(|| std::thread::spawn(FontAtlas::new));
         let power_preference = preferred_power_preference();
 
-        let mut instance = create_fast_instance(transparent);
+        let mut instance = create_fast_instance(transparent, renderer_config.backend);
         let t_inst = t0.elapsed();
         let mut surface = instance
             .create_surface(window.clone())
@@ -315,13 +358,14 @@ impl Renderer {
             .unwrap_or(caps.formats[0]);
 
         let alpha_mode = pick_alpha_mode(&caps.alpha_modes, transparent);
+        let present_mode = pick_present_mode(&caps.present_modes, renderer_config.present_mode);
 
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
             width,
             height,
-            present_mode: wgpu::PresentMode::AutoVsync,
+            present_mode,
             alpha_mode,
             view_formats: vec![],
             desired_maximum_frame_latency: 2,
@@ -333,10 +377,11 @@ impl Renderer {
             surface,
             config,
             supported_alpha_modes: caps.alpha_modes,
+            supported_present_modes: caps.present_modes,
         };
         let fonts = font_handle.join().unwrap_or_else(|_| FontAtlas::new());
         let t_fnt = t0.elapsed();
-        let out = Self::from_target(target, device, queue, format, width, height, fonts);
+        let out = Self::from_target(target, adapter, device, queue, format, width, height, fonts);
         let t_pipe = t0.elapsed();
         if prof {
             eprintln!(
@@ -363,7 +408,7 @@ impl Renderer {
         let height = height.max(1);
         let font_handle = std::thread::spawn(FontAtlas::new);
         let power_preference = preferred_power_preference();
-        let instance = create_fast_instance(false);
+        let instance = create_fast_instance(false, GpuBackend::Auto);
         let t_inst = t0.elapsed();
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference,
@@ -415,7 +460,7 @@ impl Renderer {
         };
         let fonts = font_handle.join().unwrap_or_else(|_| FontAtlas::new());
         let t_fnt = t0.elapsed();
-        let out = Self::from_target(target, device, queue, format, width, height, fonts);
+        let out = Self::from_target(target, adapter, device, queue, format, width, height, fonts);
         let t_pipe = t0.elapsed();
         if prof {
             eprintln!(
@@ -434,6 +479,7 @@ impl Renderer {
 
     fn from_target(
         target: RenderTarget,
+        adapter: wgpu::Adapter,
         device: wgpu::Device,
         queue: wgpu::Queue,
         format: wgpu::TextureFormat,
@@ -735,6 +781,7 @@ impl Renderer {
 
         Self {
             target,
+            adapter,
             device,
             queue,
             format,
@@ -778,6 +825,7 @@ impl Renderer {
             surface,
             config,
             supported_alpha_modes,
+            ..
         } = &mut self.target
         {
             let next = pick_alpha_mode(supported_alpha_modes, transparent);
@@ -788,6 +836,151 @@ impl Renderer {
                 }
             }
         }
+    }
+
+    /// Returns a reference to the underlying `wgpu::Device` (for zero-copy interop/import).
+    pub fn wgpu_device(&self) -> &wgpu::Device {
+        &self.device
+    }
+
+    /// Returns a reference to the underlying `wgpu::Queue`.
+    pub fn wgpu_queue(&self) -> &wgpu::Queue {
+        &self.queue
+    }
+
+    /// Returns a reference to the selected `wgpu::Adapter`.
+    pub fn wgpu_adapter(&self) -> &wgpu::Adapter {
+        &self.adapter
+    }
+
+    /// Returns the active surface / offscreen target texture format.
+    pub fn surface_format(&self) -> wgpu::TextureFormat {
+        self.format
+    }
+
+    /// Returns the active swapchain `PresentMode`, or `None` for headless offscreen renderers.
+    pub fn present_mode(&self) -> Option<wgpu::PresentMode> {
+        match &self.target {
+            RenderTarget::Surface { config, .. } => Some(config.present_mode),
+            RenderTarget::Offscreen { .. } => None,
+        }
+    }
+
+    /// Reconfigures the swapchain presentation mode at runtime (falling back if unsupported).
+    pub fn set_present_mode(&mut self, present_mode: PresentMode) {
+        if let RenderTarget::Surface {
+            surface,
+            config,
+            supported_present_modes,
+            ..
+        } = &mut self.target
+        {
+            let next = pick_present_mode(supported_present_modes, present_mode);
+            if config.present_mode != next {
+                config.present_mode = next;
+                if config.width > 0 && config.height > 0 {
+                    surface.configure(&self.device, config);
+                }
+            }
+        }
+    }
+
+    fn wrap_external_texture(
+        &self,
+        texture: wgpu::Texture,
+        view: &wgpu::TextureView,
+        nearest: bool,
+    ) -> GpuTexture {
+        let sampler = if nearest {
+            &self.sampler_nearest
+        } else {
+            &self.sampler_linear
+        };
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("tessera-external-tex-bg"),
+            layout: &self.tex_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                },
+            ],
+        });
+        let width = texture.width();
+        let height = texture.height();
+        let format = texture.format();
+        GpuTexture {
+            texture,
+            bind_group,
+            width,
+            height,
+            nearest,
+            format,
+        }
+    }
+
+    /// Registers an externally created/imported `wgpu::Texture` for zero-copy rendering.
+    ///
+    /// The caller must ensure the texture was created on `self.wgpu_device()` with
+    /// `wgpu::TextureUsages::TEXTURE_BINDING` and a float-filterable format.
+    pub fn register_external_texture(&mut self, texture: wgpu::Texture, nearest: bool) -> TextureId {
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        self.register_external_texture_with_view(texture, &view, nearest)
+    }
+
+    /// Registers an externally created/imported `wgpu::Texture` using a caller-provided view.
+    pub fn register_external_texture_with_view(
+        &mut self,
+        texture: wgpu::Texture,
+        view: &wgpu::TextureView,
+        nearest: bool,
+    ) -> TextureId {
+        let tex = self.wrap_external_texture(texture, view, nearest);
+        if let Some(slot_idx) = self.free_textures.pop() {
+            self.textures[slot_idx] = Some(tex);
+            TextureId(slot_idx)
+        } else {
+            let id = TextureId(self.textures.len());
+            self.textures.push(Some(tex));
+            id
+        }
+    }
+
+    /// Replaces the backing `wgpu::Texture` of an existing external texture slot (no-op for the
+    /// built-in font atlas or missing/empty slots).
+    pub fn replace_external_texture(
+        &mut self,
+        id: TextureId,
+        texture: wgpu::Texture,
+        nearest: bool,
+    ) {
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        self.replace_external_texture_with_view(id, texture, &view, nearest);
+    }
+
+    /// Replaces the backing `wgpu::Texture` of an existing slot using a caller-provided view.
+    pub fn replace_external_texture_with_view(
+        &mut self,
+        id: TextureId,
+        texture: wgpu::Texture,
+        view: &wgpu::TextureView,
+        nearest: bool,
+    ) {
+        if id == FONT_ATLAS_TEXTURE_ID {
+            return;
+        }
+        let Some(slot) = self.textures.get(id.0) else {
+            return;
+        };
+        if slot.is_none() {
+            return;
+        }
+        let tex = self.wrap_external_texture(texture, view, nearest);
+        self.textures[id.0] = Some(tex);
     }
 
     /// Allocates a new RGBA8 GPU texture (reusing freed slots). Set `nearest = true` for pixel art.
@@ -1605,6 +1798,33 @@ fn create_offscreen_target(
     (texture, view)
 }
 
+fn pick_present_mode(
+    supported: &[wgpu::PresentMode],
+    requested: PresentMode,
+) -> wgpu::PresentMode {
+    match requested {
+        PresentMode::AutoVsync => wgpu::PresentMode::AutoVsync,
+        PresentMode::AutoNoVsync => wgpu::PresentMode::AutoNoVsync,
+        PresentMode::Fifo => wgpu::PresentMode::Fifo,
+        PresentMode::Mailbox => {
+            if supported.contains(&wgpu::PresentMode::Mailbox) {
+                wgpu::PresentMode::Mailbox
+            } else if supported.contains(&wgpu::PresentMode::Immediate) {
+                wgpu::PresentMode::Immediate
+            } else {
+                wgpu::PresentMode::AutoVsync
+            }
+        }
+        PresentMode::Immediate => {
+            if supported.contains(&wgpu::PresentMode::Immediate) {
+                wgpu::PresentMode::Immediate
+            } else {
+                wgpu::PresentMode::AutoNoVsync
+            }
+        }
+    }
+}
+
 fn pick_alpha_mode(
     modes: &[wgpu::CompositeAlphaMode],
     transparent: bool,
@@ -1820,5 +2040,117 @@ mod tests {
         // Stepping past duration settles cleanly.
         assert!(!renderer.step_radial_transition(0.40));
         assert!(!renderer.is_radial_transition_active());
+    }
+
+    #[test]
+    fn pick_present_mode_falls_back_gracefully() {
+        assert_eq!(
+            pick_present_mode(&[wgpu::PresentMode::Fifo], PresentMode::AutoVsync),
+            wgpu::PresentMode::AutoVsync
+        );
+        assert_eq!(
+            pick_present_mode(&[wgpu::PresentMode::Fifo], PresentMode::AutoNoVsync),
+            wgpu::PresentMode::AutoNoVsync
+        );
+        assert_eq!(
+            pick_present_mode(&[wgpu::PresentMode::Fifo], PresentMode::Fifo),
+            wgpu::PresentMode::Fifo
+        );
+        assert_eq!(
+            pick_present_mode(
+                &[wgpu::PresentMode::Fifo, wgpu::PresentMode::Mailbox, wgpu::PresentMode::Immediate],
+                PresentMode::Mailbox
+            ),
+            wgpu::PresentMode::Mailbox
+        );
+        assert_eq!(
+            pick_present_mode(
+                &[wgpu::PresentMode::Fifo, wgpu::PresentMode::Immediate],
+                PresentMode::Mailbox
+            ),
+            wgpu::PresentMode::Immediate
+        );
+        assert_eq!(
+            pick_present_mode(&[wgpu::PresentMode::Fifo], PresentMode::Mailbox),
+            wgpu::PresentMode::AutoVsync
+        );
+        assert_eq!(
+            pick_present_mode(
+                &[wgpu::PresentMode::Fifo, wgpu::PresentMode::Immediate],
+                PresentMode::Immediate
+            ),
+            wgpu::PresentMode::Immediate
+        );
+        assert_eq!(
+            pick_present_mode(&[wgpu::PresentMode::Fifo], PresentMode::Immediate),
+            wgpu::PresentMode::AutoNoVsync
+        );
+    }
+
+    #[test]
+    fn register_and_replace_external_texture_zero_copy() {
+        let mut renderer = Renderer::new_headless(16, 16).expect("headless renderer");
+
+        let make_solid_tex = |renderer: &Renderer, rgba: [u8; 4]| {
+            let tex = renderer.wgpu_device().create_texture(&wgpu::TextureDescriptor {
+                label: Some("ext-test-tex"),
+                size: wgpu::Extent3d {
+                    width: 4,
+                    height: 4,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let pixels = rgba.repeat(16);
+            renderer.wgpu_queue().write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &pixels,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(4 * 4),
+                    rows_per_image: Some(4),
+                },
+                wgpu::Extent3d {
+                    width: 4,
+                    height: 4,
+                    depth_or_array_layers: 1,
+                },
+            );
+            tex
+        };
+
+        let red_tex = make_solid_tex(&renderer, [255, 0, 0, 255]);
+        let id = renderer.register_external_texture(red_tex, true);
+
+        let mut list = DrawList::new();
+        {
+            let mut p = Painter::new(
+                &mut list,
+                &mut renderer.fonts,
+                (16, 16),
+                1.0,
+                Point::ZERO,
+                0.0,
+            );
+            p.clear(Color::hex(0x000000));
+            p.texture(id, tessera_core::Rect::new(0.0, 0.0, 16.0, 16.0), 0.0, Color::WHITE);
+        }
+        let rgba = renderer.render_to_rgba(&list, 0.0, 1.0).expect("readback red");
+        assert!(rgba[0] > 220 && rgba[1] < 20 && rgba[2] < 20, "expected red, got {:?}", &rgba[..4]);
+
+        let green_tex = make_solid_tex(&renderer, [0, 255, 0, 255]);
+        renderer.replace_external_texture(id, green_tex, true);
+        let rgba = renderer.render_to_rgba(&list, 0.0, 1.0).expect("readback green");
+        assert!(rgba[0] < 20 && rgba[1] > 220 && rgba[2] < 20, "expected green, got {:?}", &rgba[..4]);
     }
 }

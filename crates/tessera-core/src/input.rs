@@ -89,6 +89,21 @@ pub enum FileDropEvent {
     Cancelled,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum CursorGrabMode {
+    #[default]
+    None,
+    Confined,
+    Locked,
+}
+
+/// Raw OS device events (independent of window bounds / cursor clipping).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum DeviceEvent {
+    /// Unaccelerated/raw relative mouse motion deltas `(delta_x, delta_y)`.
+    MouseMotion { delta_x: f64, delta_y: f64 },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Key {
     Escape,
@@ -103,6 +118,66 @@ pub enum Key {
     ArrowDown,
     ArrowLeft,
     ArrowRight,
+    /// Function keys `F1`–`F12` (value is `1..=12`).
+    F(u8),
+    Numpad0,
+    Numpad1,
+    Numpad2,
+    Numpad3,
+    Numpad4,
+    Numpad5,
+    Numpad6,
+    Numpad7,
+    Numpad8,
+    Numpad9,
     Character(String),
     Unknown,
+}
+
+impl Key {
+    /// Returns the ASCII digit string `"0"`–`"9"` for `Numpad0`–`Numpad9`, or `None` otherwise.
+    pub fn numpad_digit(&self) -> Option<&'static str> {
+        match self {
+            Self::Numpad0 => Some("0"),
+            Self::Numpad1 => Some("1"),
+            Self::Numpad2 => Some("2"),
+            Self::Numpad3 => Some("3"),
+            Self::Numpad4 => Some("4"),
+            Self::Numpad5 => Some("5"),
+            Self::Numpad6 => Some("6"),
+            Self::Numpad7 => Some("7"),
+            Self::Numpad8 => Some("8"),
+            Self::Numpad9 => Some("9"),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Key;
+
+    #[test]
+    fn function_and_numpad_keys() {
+        for n in 1..=12 {
+            assert_eq!(Key::F(n), Key::F(n));
+        }
+        let numpads = [
+            (Key::Numpad0, "0"),
+            (Key::Numpad1, "1"),
+            (Key::Numpad2, "2"),
+            (Key::Numpad3, "3"),
+            (Key::Numpad4, "4"),
+            (Key::Numpad5, "5"),
+            (Key::Numpad6, "6"),
+            (Key::Numpad7, "7"),
+            (Key::Numpad8, "8"),
+            (Key::Numpad9, "9"),
+        ];
+        for (key, expected) in numpads {
+            assert_eq!(key.numpad_digit(), Some(expected));
+        }
+        assert_eq!(Key::F(1).numpad_digit(), None);
+        assert_eq!(Key::Character("5".into()).numpad_digit(), None);
+    }
 }
