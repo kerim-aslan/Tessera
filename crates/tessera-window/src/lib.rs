@@ -17,6 +17,7 @@ use tessera_core::{
 };
 pub use tessera_core::{CursorGrabMode, GpuBackend, PresentMode};
 use winit::window::{CursorGrabMode as WinitGrabMode, CursorIcon as WinitCursor, Window};
+pub use winit::window::ResizeDirection;
 
 pub use config::{ChromeMode, NativeBorder, SystemBackdrop, WindowConfig, WindowCorners};
 
@@ -127,7 +128,21 @@ impl WindowController {
     /// Replaces the non-client hit-test callback at runtime.
     ///
     /// Gives full control over resize borders, caption drag regions, and caption buttons.
+    ///
+    /// Only active when [`ChromeMode::CustomBorderless`] is selected; in
+    /// [`ChromeMode::Native`] and [`ChromeMode::RawFrameless`] modes the Win32
+    /// `WM_NCHITTEST` subclass is not installed, so this call is a no-op (and emits
+    /// a warning in debug builds). For [`ChromeMode::RawFrameless`] windows, use
+    /// [`Self::drag_window`] and [`Self::drag_resize_window`] instead.
     pub fn set_hit_test(&self, callback: impl Fn(Point, Size, bool) -> HitTestRegion + Send + Sync + 'static) {
+        if self.chrome_mode != ChromeMode::CustomBorderless {
+            #[cfg(debug_assertions)]
+            eprintln!(
+                "[tessera-window] warning: set_hit_test() ignored because chrome_mode is {:?} (only active in ChromeMode::CustomBorderless). Use drag_window()/drag_resize_window() for RawFrameless windows.",
+                self.chrome_mode
+            );
+            return;
+        }
         if let Ok(mut guard) = self.hit_test.write() {
             *guard = Arc::new(callback);
         }
@@ -253,8 +268,26 @@ impl WindowController {
         self.window.set_maximized(next);
     }
 
+    /// Initiates an OS-managed window move (drag) starting at the current cursor position.
+    ///
+    /// Useful for dragging [`ChromeMode::RawFrameless`] HUD/overlay windows without
+    /// installing a Win32 `WM_NCHITTEST` subclass.
+    pub fn drag_window(&self) -> Result<(), String> {
+        self.window.drag_window().map_err(|e| e.to_string())
+    }
+
+    /// Initiates an OS-managed window resize in the given edge/corner `direction`.
+    ///
+    /// Useful for resizing [`ChromeMode::RawFrameless`] HUD/overlay windows without
+    /// installing a Win32 `WM_NCHITTEST` subclass.
+    pub fn drag_resize_window(&self, direction: ResizeDirection) -> Result<(), String> {
+        self.window
+            .drag_resize_window(direction)
+            .map_err(|e| e.to_string())
+    }
+
     pub fn start_drag(&self) {
-        let _ = self.window.drag_window();
+        let _ = self.drag_window();
     }
 
     pub fn set_title(&self, title: &str) {
