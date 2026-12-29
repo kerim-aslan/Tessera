@@ -213,7 +213,39 @@ impl Bindings {
         for (key, color) in theme.to_tess_tokens() {
             self.set_color(key, color);
         }
+        for (key, num) in theme.to_tess_scalar_tokens() {
+            self.set_num(key, num);
+        }
         self.theme_version = self.theme_version.wrapping_add(1);
+    }
+
+    /// Generates and applies a theme from the OS accent color and light/dark mode.
+    /// `pastel_filter` defaults to `true` (OKLCH matte pastel); set `false` for raw OS accent.
+    pub fn apply_system_appearance(&mut self, accent: Color, is_dark: bool, pastel_filter: bool) {
+        let mut next = Theme::from_system_color(accent, is_dark, pastel_filter);
+        next.density = self.theme.density;
+        next.reduced_motion = self.theme.reduced_motion;
+        next.reveal_light_default = self.theme.reveal_light_default;
+        self.apply_theme(next);
+    }
+
+    /// Applies a named built-in theme preset (`porcelain`, `sage`, `clay`, `rose`, `dusk`, `obsidian`, ...).
+    pub fn apply_theme_by_name(
+        &mut self,
+        name: &str,
+        system_accent: Color,
+        system_dark: bool,
+        pastel_filter: bool,
+    ) {
+        let mut next = Theme::from_name(name, system_accent, system_dark, pastel_filter);
+        next.density = self.theme.density;
+        next.reduced_motion = self.theme.reduced_motion;
+        next.reveal_light_default = self.theme.reveal_light_default;
+        self.apply_theme(next);
+    }
+
+    pub fn apply_pastel_clay(&mut self) {
+        self.apply_theme(Theme::pastel_clay());
     }
 
     pub fn theme(&self) -> &Theme {

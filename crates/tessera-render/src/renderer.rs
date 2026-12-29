@@ -8,9 +8,11 @@ use winit::window::Window;
 use crate::painter::{DrawCommand, DrawList, TextureId, FONT_ATLAS_TEXTURE_ID};
 use crate::png::write_png_rgba;
 use crate::shader::{
-    CustomShaderUniforms, LineInstance, QuadGlobals, QuadInstance, ShaderId, TexturedInstance,
-    CUSTOM_SHADER_PRELUDE, SDF_LINE_WGSL, SDF_QUAD_WGSL, TEXTURED_QUAD_WGSL,
+    CustomShaderUniforms, LineInstance, QuadGlobals, QuadInstance, RadialTransitionUniforms,
+    ShaderId, TexturedInstance, CUSTOM_SHADER_PRELUDE, RADIAL_TRANSITION_WGSL, SDF_LINE_WGSL,
+    SDF_QUAD_WGSL, TEXTURED_QUAD_WGSL,
 };
+use tessera_core::Point;
 use crate::text::{FontAtlas, ATLAS_SIZE};
 
 #[derive(Debug)]
@@ -87,6 +89,32 @@ enum RenderTarget {
     },
 }
 
+struct RadialTransitionState {
+    active: bool,
+    origin_logical: Point,
+    elapsed: f32,
+    duration: f32,
+    tex: Option<wgpu::Texture>,
+    view: Option<wgpu::TextureView>,
+    bind_group: Option<wgpu::BindGroup>,
+    tex_size: (u32, u32),
+}
+
+impl RadialTransitionState {
+    fn new() -> Self {
+        Self {
+            active: false,
+            origin_logical: Point::ZERO,
+            elapsed: 0.0,
+            duration: 0.42,
+            tex: None,
+            view: None,
+            bind_group: None,
+            tex_size: (0, 0),
+        }
+    }
+}
+
 pub struct Renderer {
     target: RenderTarget,
     device: wgpu::Device,
@@ -126,6 +154,12 @@ pub struct Renderer {
     custom_uniform_bg: wgpu::BindGroup,
     custom_uniform_capacity: usize,
     custom_pipelines: Vec<wgpu::RenderPipeline>,
+
+    // GPU circular radial reveal transition (View Transitions API equivalent)
+    radial_bgl: wgpu::BindGroupLayout,
+    radial_pipeline: wgpu::RenderPipeline,
+    radial_uniform_buf: wgpu::Buffer,
+    radial: RadialTransitionState,
 
     // Reusable per-frame staging vectors (zero heap allocations in steady state)
     frame_quads: Vec<QuadInstance>,
@@ -413,6 +447,8 @@ impl Renderer {
             viewport_size: [width as f32, height as f32],
             time: 0.0,
             scale_factor: 1.0,
+            cursor_pos: [-10000.0, -10000.0],
+            _pad: [0.0, 0.0],
         };
         let quad_globals_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("tessera-quad-globals"),
@@ -618,6 +654,85 @@ impl Renderer {
         let (custom_uniform_buf, custom_uniform_bg) =
             create_custom_uniform_buffer(&device, &custom_bgl, INITIAL_CUSTOM_DRAWS);
 
+        // GPU radial reveal transition pipeline
+        let radial_uniform_init = RadialTransitionUniforms {
+            origin_px: [0.0, 0.0],
+            radius_px: 0.0,
+            feather_px: 1.5,
+            surf_size: [width as f32, height as f32],
+            _pad: [0.0, 0.0],
+        };
+        let radial_uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("tessera-radial-uniforms"),
+            contents: bytemuck::bytes_of(&radial_uniform_init),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let radial_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("tessera-radial-bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let radial_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("tessera-radial-transition-shader"),
+            source: wgpu::ShaderSource::Wgsl(RADIAL_TRANSITION_WGSL.into()),
+        });
+        let radial_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("tessera-radial-pipeline-layout"),
+            bind_group_layouts: &[&radial_bgl],
+            push_constant_ranges: &[],
+        });
+        let radial_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("tessera-radial-pipeline"),
+            layout: Some(&radial_layout),
+            vertex: wgpu::VertexState {
+                module: &radial_shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &radial_shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
         Self {
             target,
             device,
@@ -645,6 +760,10 @@ impl Renderer {
             custom_uniform_bg,
             custom_uniform_capacity: INITIAL_CUSTOM_DRAWS,
             custom_pipelines: Vec::new(),
+            radial_bgl,
+            radial_pipeline,
+            radial_uniform_buf,
+            radial: RadialTransitionState::new(),
             frame_quads: Vec::with_capacity(512),
             frame_lines: Vec::with_capacity(128),
             frame_tex_insts: Vec::with_capacity(1024),
@@ -760,6 +879,54 @@ impl Renderer {
         );
     }
 
+    /// Uploads a tightly packed sub-rectangle (`region_w * region_h * 4` bytes) to an existing RGBA8 texture.
+    pub fn update_texture_region(
+        &mut self,
+        id: TextureId,
+        x: u32,
+        y: u32,
+        region_w: u32,
+        region_h: u32,
+        rgba: &[u8],
+    ) {
+        if region_w == 0 || region_h == 0 {
+            return;
+        }
+        let Some(Some(slot)) = self.textures.get(id.0) else {
+            return;
+        };
+        if x >= slot.width || y >= slot.height {
+            return;
+        }
+        let w = region_w.min(slot.width - x);
+        let h = region_h.min(slot.height - y);
+        let expected = (w as usize)
+            .saturating_mul(h as usize)
+            .saturating_mul(4);
+        if rgba.len() < expected {
+            return;
+        }
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &slot.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x, y, z: 0 },
+                aspect: wgpu::TextureAspect::All,
+            },
+            &rgba[..expected],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(w * 4),
+                rows_per_image: Some(h),
+            },
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+
     /// Registers a custom WGSL fragment shader with validation error capture (never panics on bad WGSL).
     pub fn try_register_fragment_shader(
         &mut self,
@@ -811,6 +978,7 @@ impl Renderer {
         if width == 0 || height == 0 {
             return;
         }
+        self.radial.active = false;
         match &mut self.target {
             RenderTarget::Surface {
                 surface, config, ..
@@ -985,6 +1153,8 @@ impl Renderer {
             viewport_size: [surf_w as f32, surf_h as f32],
             time,
             scale_factor,
+            cursor_pos: list.cursor_phys,
+            _pad: [0.0, 0.0],
         };
         self.queue
             .write_buffer(&self.quad_globals_buf, 0, bytemuck::bytes_of(&globals));
@@ -1113,6 +1283,148 @@ impl Renderer {
         }
     }
 
+    /// Snapshots `old_list` into an offscreen GPU texture and starts a circular radial reveal
+    /// expanding from `origin_logical` over `duration` seconds (`0.42s` matches the design spec).
+    pub fn begin_radial_transition(
+        &mut self,
+        old_list: &DrawList,
+        origin_logical: Point,
+        duration: f32,
+        time: f32,
+        scale_factor: f32,
+    ) {
+        let (surf_w, surf_h) = self.prepare_batches(old_list, time, scale_factor);
+        if surf_w == 0 || surf_h == 0 {
+            return;
+        }
+        if self.radial.tex.is_none() || self.radial.tex_size != (surf_w, surf_h) {
+            let tex = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("tessera-radial-old-snapshot"),
+                size: wgpu::Extent3d {
+                    width: surf_w,
+                    height: surf_h,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: self.format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+            let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("tessera-radial-bg"),
+                layout: &self.radial_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.sampler_linear),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: self.radial_uniform_buf.as_entire_binding(),
+                    },
+                ],
+            });
+            self.radial.tex = Some(tex);
+            self.radial.view = Some(view);
+            self.radial.bind_group = Some(bind_group);
+            self.radial.tex_size = (surf_w, surf_h);
+        }
+
+        let clear = old_list.clear_color.to_linear_array();
+        if let Some(old_view) = self.radial.view.as_ref() {
+            let mut encoder = self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("tessera-radial-snapshot-encoder"),
+                });
+            self.record_pass(&mut encoder, old_view, clear, surf_w, surf_h);
+            self.queue.submit(std::iter::once(encoder.finish()));
+        }
+
+        self.radial.origin_logical = origin_logical;
+        self.radial.elapsed = 0.0;
+        self.radial.duration = duration.max(0.05);
+        self.radial.active = true;
+    }
+
+    /// Advances the active radial transition by `dt` seconds. Returns `true` while still animating.
+    pub fn step_radial_transition(&mut self, dt: f32) -> bool {
+        if !self.radial.active {
+            return false;
+        }
+        self.radial.elapsed += dt.max(0.0);
+        if self.radial.elapsed >= self.radial.duration {
+            self.radial.active = false;
+            return false;
+        }
+        true
+    }
+
+    pub fn is_radial_transition_active(&self) -> bool {
+        self.radial.active
+    }
+
+    pub fn cancel_radial_transition(&mut self) {
+        self.radial.active = false;
+    }
+
+    fn record_radial_overlay(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target_view: &wgpu::TextureView,
+        surf_w: u32,
+        surf_h: u32,
+        scale_factor: f32,
+    ) {
+        if !self.radial.active {
+            return;
+        }
+        let Some(bg) = self.radial.bind_group.as_ref() else {
+            return;
+        };
+        let raw_t = (self.radial.elapsed / self.radial.duration.max(0.05)).clamp(0.0, 1.0);
+        let t = cubic_bezier_oneui(raw_t);
+        let w = surf_w as f32;
+        let h = surf_h as f32;
+        let ox = (self.radial.origin_logical.x * scale_factor).clamp(0.0, w);
+        let oy = (self.radial.origin_logical.y * scale_factor).clamp(0.0, h);
+        let max_r = ox.max(w - ox).hypot(oy.max(h - oy));
+        let uniforms = RadialTransitionUniforms {
+            origin_px: [ox, oy],
+            radius_px: t * max_r,
+            feather_px: 1.5 * scale_factor.max(1.0),
+            surf_size: [w, h],
+            _pad: [0.0, 0.0],
+        };
+        self.queue
+            .write_buffer(&self.radial_uniform_buf, 0, bytemuck::bytes_of(&uniforms));
+
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("tessera-radial-overlay-pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target_view,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            occlusion_query_set: None,
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(&self.radial_pipeline);
+        pass.set_bind_group(0, bg, &[]);
+        pass.draw(0..3, 0..1);
+    }
+
     pub fn render(&mut self, list: &DrawList, time: f32, scale_factor: f32) {
         let (surf_w, surf_h) = self.prepare_batches(list, time, scale_factor);
         if surf_w == 0 || surf_h == 0 {
@@ -1158,6 +1470,7 @@ impl Renderer {
                 label: Some("tessera-frame-encoder"),
             });
         self.record_pass(&mut encoder, &view, clear_premul, surf_w, surf_h);
+        self.record_radial_overlay(&mut encoder, &view, surf_w, surf_h, scale_factor);
         self.queue.submit(std::iter::once(encoder.finish()));
         frame.present();
     }
@@ -1207,6 +1520,7 @@ impl Renderer {
                 label: Some("tessera-offscreen-encoder"),
             });
         self.record_pass(&mut encoder, view, clear, width, height);
+        self.record_radial_overlay(&mut encoder, view, width, height, scale_factor);
 
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
@@ -1429,4 +1743,82 @@ fn create_custom_uniform_buffer(
         }],
     });
     (buf, bg)
+}
+
+/// Solves `cubic-bezier(0.22, 0.25, 0.0, 1.0)` (One UI / preview.html radial reveal curve)
+/// using Newton-Raphson iterations.
+fn cubic_bezier_oneui(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    if x <= 0.0 || x >= 1.0 {
+        return x;
+    }
+    let (x1, y1, x2, y2) = (0.22f32, 0.25f32, 0.0f32, 1.0f32);
+    let mut t = x;
+    for _ in 0..8 {
+        let inv = 1.0 - t;
+        let bx = 3.0 * inv * inv * t * x1 + 3.0 * inv * t * t * x2 + t * t * t;
+        let dbx = 3.0 * inv * inv * x1 + 6.0 * inv * t * (x2 - x1) + 3.0 * t * t * (1.0 - x2);
+        if dbx.abs() < 1e-5 {
+            break;
+        }
+        t = (t - (bx - x) / dbx).clamp(0.0, 1.0);
+    }
+    let inv = 1.0 - t;
+    (3.0 * inv * inv * t * y1 + 3.0 * inv * t * t * y2 + t * t * t).clamp(0.0, 1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::painter::Painter;
+    use tessera_core::Color;
+
+    #[test]
+    fn radial_transition_blends_old_and_new_and_settles() {
+        let mut renderer = Renderer::new_headless(128, 128).expect("headless renderer");
+        let mut old_list = DrawList::new();
+        {
+            let mut p = Painter::new(
+                &mut old_list,
+                &mut renderer.fonts,
+                (128, 128),
+                1.0,
+                Point::ZERO,
+                0.0,
+            );
+            p.clear(Color::hex(0xFFFFFF));
+        }
+
+        let mut new_list = DrawList::new();
+        {
+            let mut p = Painter::new(
+                &mut new_list,
+                &mut renderer.fonts,
+                (128, 128),
+                1.0,
+                Point::ZERO,
+                0.0,
+            );
+            p.clear(Color::hex(0x11131B));
+        }
+
+        renderer.begin_radial_transition(&old_list, Point::new(0.0, 0.0), 0.40, 0.0, 1.0);
+        assert!(renderer.is_radial_transition_active());
+        assert!(renderer.step_radial_transition(0.08));
+
+        let rgba = renderer
+            .render_to_rgba(&new_list, 0.08, 1.0)
+            .expect("radial frame readback");
+        // Origin pixel (0,0) must already be the new dark theme.
+        let origin_r = rgba[0];
+        // Opposite corner (127,127) must still be the old bright theme snapshot.
+        let corner_idx = ((127 * 128) + 127) * 4;
+        let corner_r = rgba[corner_idx];
+        assert!(origin_r < 40, "expected dark new theme at origin, got {origin_r}");
+        assert!(corner_r > 220, "expected light old theme at corner, got {corner_r}");
+
+        // Stepping past duration settles cleanly.
+        assert!(!renderer.step_radial_transition(0.40));
+        assert!(!renderer.is_radial_transition_active());
+    }
 }

@@ -1,19 +1,28 @@
 //! Win32 & DWM native integration for Windows 10/11 custom window chrome.
 
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use tessera_core::{HitTestRegion, Point, Size};
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use tessera_core::{Color, HitTestRegion, Point, Size};
+use windows_sys::Win32::Foundation::{ERROR_SUCCESS, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
-    DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_BORDER_COLOR,
-    DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
-    DWMWCP_DEFAULT, DWMWCP_DONOTROUND, DWMWCP_ROUND, DWMWCP_ROUNDSMALL,
+    DwmExtendFrameIntoClientArea, DwmGetColorizationColor, DwmSetWindowAttribute,
+    DWMWA_BORDER_COLOR, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT, DWMWCP_DONOTROUND, DWMWCP_ROUND,
+    DWMWCP_ROUNDSMALL,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromWindow, ScreenToClient, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
+use windows_sys::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
+};
+use windows_sys::Win32::System::Memory::{
+    GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE,
+};
+use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows_sys::Win32::UI::Controls::MARGINS;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
@@ -39,8 +48,60 @@ const DWMSBT_MAINWINDOW: u32 = 2; // Mica
 const DWMSBT_TRANSIENTWINDOW: u32 = 3; // Acrylic
 const DWMSBT_TABBEDWINDOW: u32 = 4; // Mica Alt
 
+const WM_SETTINGCHANGE_MSG: u32 = 0x001A;
+const WM_DWMCOLORIZATIONCOLORCHANGED_MSG: u32 = 0x0320;
+
 struct SubclassState {
     hit_test: Arc<RwLock<HitTestCallback>>,
+    appearance_version: Arc<AtomicU64>,
+}
+
+/// Queries the current Windows 10/11 accent color (`DwmGetColorizationColor`) and
+/// Light/Dark app preference (`HKCU\...\Personalize\AppsUseLightTheme`).
+pub fn query_system_appearance() -> crate::SystemAppearance {
+    let mut accent = Color::hex(0x5B6BBF);
+    unsafe {
+        let mut colorization: u32 = 0;
+        let mut opaque: i32 = 0;
+        if DwmGetColorizationColor(&mut colorization, &mut opaque) == 0 {
+            let r = ((colorization >> 16) & 0xFF) as u8;
+            let g = ((colorization >> 8) & 0xFF) as u8;
+            let b = (colorization & 0xFF) as u8;
+            accent = Color::from_rgb8(r, g, b);
+        }
+    }
+
+    let is_dark = read_reg_dword(
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+        "AppsUseLightTheme",
+    )
+    .map(|v| v == 0)
+    .unwrap_or(false);
+
+    crate::SystemAppearance { accent, is_dark }
+}
+
+fn read_reg_dword(subkey: &str, value: &str) -> Option<u32> {
+    let subkey_w: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
+    let value_w: Vec<u16> = value.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut data: u32 = 0;
+    let mut size: u32 = std::mem::size_of::<u32>() as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            subkey_w.as_ptr(),
+            value_w.as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            (&mut data as *mut u32).cast::<c_void>(),
+            &mut size,
+        )
+    };
+    if status == ERROR_SUCCESS {
+        Some(data)
+    } else {
+        None
+    }
 }
 
 fn hwnd_from_window(window: &Window) -> Option<HWND> {
@@ -55,6 +116,7 @@ pub fn attach_window(
     window: &Window,
     config: &WindowConfig,
     hit_test: Arc<RwLock<HitTestCallback>>,
+    appearance_version: Arc<AtomicU64>,
 ) {
     let Some(hwnd) = hwnd_from_window(window) else {
         return;
@@ -78,7 +140,10 @@ pub fn attach_window(
                 let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
             }
 
-            let state = Box::new(SubclassState { hit_test });
+            let state = Box::new(SubclassState {
+                hit_test,
+                appearance_version,
+            });
             let state_ptr = Box::into_raw(state) as usize;
             SetWindowSubclass(hwnd, Some(tessera_subclass_proc), SUBCLASS_ID, state_ptr);
 
@@ -381,6 +446,12 @@ unsafe extern "system" fn tessera_subclass_proc(
             DefSubclassProc(hwnd, msg, wparam, lparam)
         },
 
+        WM_DWMCOLORIZATIONCOLORCHANGED_MSG | WM_SETTINGCHANGE_MSG => unsafe {
+            let state = &*(ref_data as *const SubclassState);
+            state.appearance_version.fetch_add(1, Ordering::Relaxed);
+            DefSubclassProc(hwnd, msg, wparam, lparam)
+        },
+
         WM_NCDESTROY => unsafe {
             let _ = RemoveWindowSubclass(hwnd, Some(tessera_subclass_proc), subclass_id);
             if ref_data != 0 {
@@ -390,5 +461,60 @@ unsafe extern "system" fn tessera_subclass_proc(
         },
 
         _ => unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) },
+    }
+}
+
+const CF_UNICODETEXT_FMT: u32 = 13;
+
+/// Reads UTF-8 text from the Windows clipboard (`CF_UNICODETEXT`).
+pub fn get_clipboard_text() -> Option<String> {
+    unsafe {
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            return None;
+        }
+        let handle = GetClipboardData(CF_UNICODETEXT_FMT);
+        let result = if handle.is_null() {
+            None
+        } else {
+            let ptr = GlobalLock(handle) as *const u16;
+            if ptr.is_null() {
+                None
+            } else {
+                let mut len = 0usize;
+                while *ptr.add(len) != 0 {
+                    len += 1;
+                }
+                let slice = std::slice::from_raw_parts(ptr, len);
+                let text = String::from_utf16_lossy(slice);
+                GlobalUnlock(handle);
+                Some(text)
+            }
+        };
+        CloseClipboard();
+        result
+    }
+}
+
+/// Writes UTF-8 text to the Windows clipboard (`CF_UNICODETEXT`).
+pub fn set_clipboard_text(text: &str) {
+    let utf16: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let bytes = utf16.len() * std::mem::size_of::<u16>();
+    unsafe {
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            return;
+        }
+        EmptyClipboard();
+        let mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        if !mem.is_null() {
+            let dst = GlobalLock(mem) as *mut u16;
+            if !dst.is_null() {
+                std::ptr::copy_nonoverlapping(utf16.as_ptr(), dst, utf16.len());
+                GlobalUnlock(mem);
+                if SetClipboardData(CF_UNICODETEXT_FMT, mem).is_null() {
+                    // Ownership not transferred; nothing safe to call without GlobalFree feature
+                }
+            }
+        }
+        CloseClipboard();
     }
 }

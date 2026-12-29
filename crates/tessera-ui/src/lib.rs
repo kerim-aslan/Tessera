@@ -1,25 +1,51 @@
 //! **tessera-ui** — Generational Arena `UiTree`, open `CustomWidget` registry,
 //! fine-grained signal graph, lexical scopes, component expansion, and live `.tess` hot-reload.
 
+#[cfg(feature = "accesskit")]
+pub mod accessibility;
 pub mod anim_state;
+pub mod dnd;
+pub mod dock;
 pub mod icons;
 pub mod loader;
 pub mod runtime;
+pub mod text_edit;
 pub mod tree;
 pub mod value;
+pub mod virtual_scroll;
 pub mod widget;
+pub mod widgets_data;
 pub mod widgets_editor;
 pub mod widgets_ext;
+pub mod widgets_form;
+pub mod widgets_kit;
+pub mod widgets_overlay;
 pub mod widgets_studio;
 
+#[cfg(feature = "accesskit")]
+pub use accessibility::{from_a11y_id, to_a11y_id, A11yBridge};
+pub use dnd::{DragDropState, DragPayload, MarqueeSelection};
+pub use dock::{
+    close_tab, draw_dock_space, hit_test_dock_drop_zone, layout_dock_tree, move_tab_to_zone,
+    preview_rect_for_zone, select_tab, set_split_ratio, DockDirection, DockDividerRect,
+    DockDropZone, DockLayout, DockLeafRect, DockNode, DockSpaceState, DockTab,
+};
 pub use icons::draw_named_icon;
 pub use runtime::{HitRegionSnapshot, TessRuntime};
+pub use text_edit::TextEditState;
 pub use tree::{
-    AlignKind, AnchorKind, CommandItem, CrumbItem, LayerItem, LayoutStyle, LogEntry, MenuItem,
-    NodeId, ScopeId, SelectOption, TabItem, TableColumn, TableRow, TimelineTrack, ToolItem,
-    TreeItem, UiNode, UiTree, VisualStyle, WidgetKind,
+    AlertDialogState, AlignKind, AnchorKind, ColorWheelState, CommandItem, CrumbItem,
+    CurveEditorState, CurvePoint, DatePickerState, DrawerPanelState, DropZoneState,
+    FloatingPanelState, GraphEdge, GraphNode, GridItem, HistoryItem, HistoryListState,
+    HotkeyInputState, LayerItem, LayoutStyle, LogEntry, MenuItem, MultiSelectState, NavItem,
+    NodeGraphState, NodeId, NotificationItem, NotificationStackState, PaginationState,
+    PathBarState, RadialMenuState, RangeSliderState, ScopeId, SearchFilterBarState, SelectOption,
+    SparklineState, SplitDropdownPanelState, TabItem, TableColumn, TableRow, TimePickerState,
+    TimelineTrack, ToolItem, TooltipCardState, TreeItem, UiNode, UiTree, UnitInputState,
+    VirtualGridState, VisualStyle, WidgetKind, WizardStepsState,
 };
 pub use value::{parse_hex_color, ActionEvent, Bindings, UiValue};
+pub use virtual_scroll::{VirtualRange, VirtualWindow};
 pub use widget::{CustomWidget, WidgetRegistry};
 
 #[cfg(test)]
@@ -141,6 +167,15 @@ mod tests {
         let (ime_ok, actions) = rt.on_ime(ImeEvent::Commit("ğü".into()), &bindings);
         assert!(ime_ok);
         assert_eq!(actions[0].arg_str(0), Some("ğü"));
+    }
+
+    #[test]
+    fn widget_kind_size_stays_compact() {
+        let size = std::mem::size_of::<WidgetKind>();
+        assert!(
+            size <= 64,
+            "WidgetKind grew too large ({size} bytes); box heavy variants so UiNode slots stay compact"
+        );
     }
 
     #[test]
@@ -391,7 +426,7 @@ mod tests {
                     assert!(n.visual_anim.is_none());
                     static_without_anim += 1;
                 }
-                WidgetKind::Button { .. } => {
+                WidgetKind::Button(_) => {
                     assert!(n.visual_anim.is_some());
                     interactive_with_anim += 1;
                 }
@@ -941,7 +976,9 @@ mod tests {
 
         // Verify typed keyframes parsed correctly
         let tl_id = rt.tree.by_id("tl").unwrap();
-        if let WidgetKind::Timeline { tracks, .. } = &rt.tree.get(tl_id).unwrap().widget {
+        if let WidgetKind::Timeline(_bx) = &rt.tree.get(tl_id).unwrap().widget {
+    let crate::tree::TimelineState { tracks, .. } = _bx.as_ref();
+
             assert_eq!(tracks[0].keyframes.len(), 4);
             assert_eq!(tracks[0].keyframes[0].kind, crate::tree::KeyframeKind::Circle);
             assert_eq!(tracks[0].keyframes[1].kind, crate::tree::KeyframeKind::Diamond);
@@ -1017,5 +1054,1280 @@ mod tests {
         // Indicator gliding right across the separator -> peaks near 1.0!
         let mid = toolbar_separator_cross_t(182.0, 220.0, 200.5);
         assert!(mid > 0.95, "expected peak crossing factor near 1.0, got {mid}");
+    }
+
+    #[test]
+    fn matte_pastel_default_kit_widgets_and_system_theme_directives_work() {
+        let src = r#"
+            window("KitTest") {
+                theme: "system"
+                pastel_filter: true
+                density: "compact"
+                reduced_motion: false
+
+                menu_bar {
+                    id: "mb"
+                    items: app.menus
+                    on_select: app.on_menu(value)
+                }
+                row {
+                    grow: 1
+                    nav_rail(app.tab) {
+                        id: "rail"
+                        items: app.nav
+                        collapsed: false
+                        on_select: app.set_tab(value)
+                        on_toggle: app.set_collapsed(value)
+                    }
+                    col {
+                        grow: 1
+                        gap: 8
+                        boxed_list("Görünüm") {
+                            id: "prefs"
+                            switch_row("Pastel Filtresi") {
+                                id: "sw"
+                                subtitle: "Sistem rengine uygula"
+                                checked: app.pf
+                                on_change: app.set_pf(value)
+                            }
+                            action_row("Tema") {
+                                id: "act"
+                                trailing_text: "Porcelain"
+                                chevron: true
+                                on_click: app.open_theme()
+                            }
+                        }
+                        row {
+                            gap: 8
+                            button("Kaydet") {
+                                id: "btn"
+                                variant: "tonal"
+                                tone: "primary"
+                                trailing_icon: "chevron_right"
+                                reveal_light: true
+                                on_click: app.save()
+                            }
+                            split_button("Çalıştır") {
+                                id: "sbtn"
+                                tone: "primary"
+                                on_click: app.run()
+                                on_toggle: app.run_menu()
+                            }
+                            avatar("KA") { status: "online" }
+                        }
+                        accordion("Detaylar") {
+                            id: "ac"
+                            expanded: false
+                            on_toggle: app.on_acc(value)
+                            text("İçerik")
+                        }
+                        empty_state("Öğe yok") {
+                            id: "emp"
+                            description: "Başlamak için ekleyin"
+                            action_label: "Ekle"
+                            on_click: app.add_item()
+                        }
+                    }
+                }
+                toast("Silindi") {
+                    id: "tst"
+                    open: app.toast_open
+                    tone: "danger"
+                    action_label: "Geri Al"
+                    progress: 0.75
+                    on_click: app.undo()
+                    on_close: app.close_toast()
+                }
+            }
+        "#;
+        let mut rt = TessRuntime::from_source(src).unwrap();
+        let mut b = Bindings::new();
+        b.apply_system_appearance(Color::hex(0x0078D4), false, true);
+        assert!(b.theme().pastel_filter);
+        assert!(!b.theme().reveal_light_default);
+        b.set_bool("app.pf", true);
+        b.set_bool("app.toast_open", true);
+        b.set_str("app.tab", "home");
+        let mk_nav = |id: &str, label: &str| {
+            let mut m = std::collections::HashMap::new();
+            m.insert("id".into(), UiValue::String(id.into()));
+            m.insert("label".into(), UiValue::String(label.into()));
+            m
+        };
+        b.set_list("app.nav", vec![mk_nav("home", "Ana Sayfa"), mk_nav("set", "Ayarlar")]);
+        b.set_list("app.menus", vec![mk_nav("file", "Dosya"), mk_nav("edit", "Düzen")]);
+
+        rt.update(0.016, Size::new(900.0, 680.0), &b);
+
+        // Verify window directives & one-liner sync_window_theme helper
+        let (tname, pf, dens, rm) = rt.window_theme_directives();
+        assert_eq!(tname.as_deref(), Some("system"));
+        assert_eq!(pf, Some(true));
+        assert_eq!(dens, Some(tessera_theme::Density::Compact));
+        assert_eq!(rm, Some(false));
+        rt.sync_window_theme(&mut b, Color::hex(0x0078D4), false);
+        assert_eq!(b.theme().density, tessera_theme::Density::Compact);
+        assert!(b.theme().pastel_filter);
+        assert!(!b.theme().reveal_light_default);
+
+        // Verify opt-in reveal_light on button vs default false on action_row
+        let btn_node = rt.tree.get(rt.tree.by_id("btn").unwrap()).unwrap();
+        assert!(btn_node.style.reveal_light);
+        let act_node = rt.tree.get(rt.tree.by_id("act").unwrap()).unwrap();
+        assert!(!act_node.style.reveal_light);
+
+        // Clicking switch_row toggles checked and emits on_change(false)
+        let sw_rect = rt.tree.get(rt.tree.by_id("sw").unwrap()).unwrap().rect;
+        let (handled, actions) = rt.on_pointer(
+            PointerEvent::Pressed {
+                button: MouseButton::Left,
+                position: sw_rect.center(),
+            },
+            &b,
+        );
+        assert!(handled);
+        assert_eq!(actions[0].name, "app.set_pf");
+        assert_eq!(actions[0].arg_bool(0), Some(false));
+    }
+
+    #[test]
+    fn comprehensive_all_default_kit_components_interactions_and_animations_work() {
+        let src = r#"
+            window("FullAudit") {
+                theme: "system"
+                pastel_filter: true
+
+                stack {
+                    grow: 1
+                    row {
+                        anchor: fill
+                        nav_rail(app.tab) {
+                            id: "rail"
+                            items: app.nav
+                            collapsed: false
+                            on_select: app.set_tab(value)
+                            on_toggle: app.set_collapsed(value)
+                        }
+                        col {
+                            grow: 1
+                            gap: 8
+                            padding: (12, 12)
+
+                            boxed_list("Prefs") {
+                                switch_row("SW") {
+                                    id: "sw"
+                                    checked: app.pf
+                                    on_change: app.set_pf(value)
+                                }
+                                action_row("ACT") {
+                                    id: "act"
+                                    chevron: true
+                                    on_click: app.open_act()
+                                }
+                            }
+
+                            row {
+                                h: 36
+                                gap: 8
+                                split_button("Run") {
+                                    id: "sbtn"
+                                    w: 120
+                                    on_click: app.run_primary()
+                                    on_toggle: app.run_menu()
+                                }
+                                button("Disabled") {
+                                    id: "dis_btn"
+                                    w: 100
+                                    disabled: true
+                                    on_click: app.should_never_fire()
+                                }
+                            }
+
+                            accordion("Acc") {
+                                id: "acc"
+                                expanded: false
+                                on_toggle: app.on_acc(value)
+                                button("HiddenChild") {
+                                    id: "hidden_btn"
+                                    h: 34
+                                    on_click: app.hidden_click()
+                                }
+                            }
+
+                            empty_state("Empty") {
+                                id: "emp"
+                                h: 180
+                                description: "Uzun bir açıklama metni sarma testi için buraya eklendi"
+                                action_label: "Oluştur"
+                                on_click: app.create_item()
+                            }
+                        }
+                    }
+
+                    popover {
+                        id: "pop"
+                        open: app.pop_open
+                        anchor: top_right
+                        w: 220, h: 120
+                        offset: (-18, 40)
+                        on_close: app.close_pop()
+                        button("InsidePop") {
+                            id: "pop_btn"
+                            h: 34
+                            on_click: app.pop_action()
+                        }
+                    }
+
+                    toast("Silindi") {
+                        id: "tst"
+                        open: app.toast_open
+                        action_label: "Geri Al"
+                        on_click: app.undo()
+                        on_close: app.close_toast()
+                    }
+                }
+            }
+        "#;
+        let mut rt = TessRuntime::from_source(src).unwrap();
+        let mut b = Bindings::new();
+        b.set_bool("app.pf", true);
+        b.set_bool("app.pop_open", false);
+        b.set_bool("app.toast_open", false);
+        b.set_str("app.tab", "a");
+        let mk_nav = |id: &str, label: &str| {
+            let mut m = std::collections::HashMap::new();
+            m.insert("id".into(), UiValue::String(id.into()));
+            m.insert("label".into(), UiValue::String(label.into()));
+            m
+        };
+        b.set_list("app.nav", vec![mk_nav("a", "A"), mk_nav("b", "B")]);
+        for _ in 0..10 {
+            rt.update(0.016, Size::new(1000.0, 720.0), &b);
+        }
+
+        // 1. SplitButton: primary fires ONLY on_click (even after Released); trigger fires ONLY on_toggle.
+        let sbtn_r = rt.tree.get(rt.tree.by_id("sbtn").unwrap()).unwrap().rect;
+        let (pr, tr) = crate::widgets_kit::split_button_rects(sbtn_r);
+        let (_, a1) = rt.on_pointer(PointerEvent::Pressed { button: MouseButton::Left, position: pr.center() }, &b);
+        let (_, a2) = rt.on_pointer(PointerEvent::Released { button: MouseButton::Left, position: pr.center() }, &b);
+        assert_eq!(a1.len(), 1);
+        assert_eq!(a1[0].name, "app.run_primary");
+        assert!(a2.is_empty(), "split_button must NOT double-fire on Released");
+
+        let (_, a1) = rt.on_pointer(PointerEvent::Pressed { button: MouseButton::Left, position: tr.center() }, &b);
+        let (_, a2) = rt.on_pointer(PointerEvent::Released { button: MouseButton::Left, position: tr.center() }, &b);
+        assert_eq!(a1.len(), 1);
+        assert_eq!(a1[0].name, "app.run_menu");
+        assert!(a2.is_empty(), "split_button trigger must NOT fire primary on_click on Released");
+
+        // 2. Disabled button ignores clicks.
+        let dis_r = rt.tree.get(rt.tree.by_id("dis_btn").unwrap()).unwrap().rect;
+        let (_, da1) = rt.on_pointer(PointerEvent::Pressed { button: MouseButton::Left, position: dis_r.center() }, &b);
+        let (_, da2) = rt.on_pointer(PointerEvent::Released { button: MouseButton::Left, position: dis_r.center() }, &b);
+        assert!(da1.is_empty() && da2.is_empty(), "disabled button must ignore clicks");
+
+        // 3. SwitchRow fires ONCE on press (never double-fires on release).
+        let sw_r = rt.tree.get(rt.tree.by_id("sw").unwrap()).unwrap().rect;
+        let (_, sa1) = rt.on_pointer(PointerEvent::Pressed { button: MouseButton::Left, position: sw_r.center() }, &b);
+        let (_, sa2) = rt.on_pointer(PointerEvent::Released { button: MouseButton::Left, position: sw_r.center() }, &b);
+        assert_eq!(sa1.len(), 1);
+        assert_eq!(sa1[0].name, "app.set_pf");
+        assert!(sa2.is_empty(), "switch_row must NOT double-fire on Released");
+
+        // 4. EmptyState: clicking card body does nothing; clicking action button fires ONCE.
+        let emp_r = rt.tree.get(rt.tree.by_id("emp").unwrap()).unwrap().rect;
+        let (_, ea0) = rt.on_pointer(PointerEvent::Pressed { button: MouseButton::Left, position: Point::new(emp_r.x + 20.0, emp_r.y + 20.0) }, &b);
+        assert!(ea0.is_empty(), "empty_state background must not fire action");
+        let emp_btn = crate::widgets_kit::empty_state_action_rect(emp_r, true).unwrap();
+        let (_, ea1) = rt.on_pointer(PointerEvent::Pressed { button: MouseButton::Left, position: emp_btn.center() }, &b);
+        let (_, ea2) = rt.on_pointer(PointerEvent::Released { button: MouseButton::Left, position: emp_btn.center() }, &b);
+        assert_eq!(ea1.len(), 1);
+        assert_eq!(ea1[0].name, "app.create_item");
+        assert!(ea2.is_empty(), "empty_state button must NOT double-fire on Released");
+
+        // 5. NavRail: selecting item moves pill, collapse button smoothly animates width from 216 -> 56.
+        let rail_r = rt.tree.get(rt.tree.by_id("rail").unwrap()).unwrap().rect;
+        assert!((rail_r.width - 216.0).abs() < 1.0);
+        let collapse_pos = Point::new(rail_r.center().x, rail_r.y + 18.0);
+        let (_, ra1) = rt.on_pointer(PointerEvent::Pressed { button: MouseButton::Left, position: collapse_pos }, &b);
+        assert_eq!(ra1[0].name, "app.set_collapsed");
+        assert_eq!(ra1[0].arg_bool(0), Some(true));
+        rt.update(0.05, Size::new(1000.0, 720.0), &b);
+        let mid_w = rt.tree.get(rt.tree.by_id("rail").unwrap()).unwrap().rect.width;
+        assert!(mid_w > 60.0 && mid_w < 210.0, "nav_rail width should animate smoothly, got {mid_w}");
+        for _ in 0..80 {
+            rt.update(0.016, Size::new(1000.0, 720.0), &b);
+        }
+        let final_w = rt.tree.get(rt.tree.by_id("rail").unwrap()).unwrap().rect.width;
+        assert!((final_w - 56.0).abs() < 1.5, "collapsed nav_rail should settle near 56px, got {final_w}");
+
+        // 6. Accordion: closed height equals ACCORDION_HEADER_H; hidden child does NOT intercept clicks.
+        let acc_r = rt.tree.get(rt.tree.by_id("acc").unwrap()).unwrap().rect;
+        assert!((acc_r.height - crate::widgets_kit::ACCORDION_HEADER_H).abs() < 1.5);
+        let (_, ha) = rt.on_pointer(PointerEvent::Pressed { button: MouseButton::Left, position: Point::new(acc_r.x + 20.0, acc_r.y + 52.0) }, &b);
+        assert!(!ha.iter().any(|e| e.name == "app.hidden_click"), "collapsed accordion child must never fire");
+        let (_, aa) = rt.on_pointer(PointerEvent::Pressed { button: MouseButton::Left, position: Point::new(acc_r.x + 20.0, acc_r.y + 20.0) }, &b);
+        assert_eq!(aa[0].name, "app.on_acc");
+        assert_eq!(aa[0].arg_bool(0), Some(true));
+
+        // 7. Density switching measurably changes row heights.
+        let regular_h = rt.tree.get(rt.tree.by_id("act").unwrap()).unwrap().rect.height;
+        let mut t_spacious = *b.theme();
+        t_spacious.density = tessera_theme::Density::Spacious;
+        b.apply_theme(t_spacious);
+        rt.update(0.016, Size::new(1000.0, 720.0), &b);
+        let spacious_h = rt.tree.get(rt.tree.by_id("act").unwrap()).unwrap().rect.height;
+        assert!(spacious_h > regular_h, "spacious density ({spacious_h}) must exceed regular ({regular_h})");
+
+        // 8. Popover button click works inside top_right anchored popover (no double-offset!).
+        b.set_bool("app.pop_open", true);
+        for _ in 0..10 {
+            rt.update(0.016, Size::new(1000.0, 720.0), &b);
+        }
+        let pop_btn_r = rt.tree.get(rt.tree.by_id("pop_btn").unwrap()).unwrap().rect;
+        assert!(pop_btn_r.x > 700.0 && pop_btn_r.y < 100.0, "popover button should stay near top_right, got {pop_btn_r:?}");
+        let (_, pa1) = rt.on_pointer(PointerEvent::Pressed { button: MouseButton::Left, position: pop_btn_r.center() }, &b);
+        let (_, pa2) = rt.on_pointer(PointerEvent::Released { button: MouseButton::Left, position: pop_btn_r.center() }, &b);
+        assert!(pa1.is_empty() && pa2.len() == 1 && pa2[0].name == "app.pop_action", "popover child button click failed");
+
+        // 9. Toast: open Toast must NOT block clicks outside it; Undo fires click; horizontal swipe > 72px fires close!
+        b.set_bool("app.pop_open", false);
+        b.set_bool("app.toast_open", true);
+        for _ in 0..60 {
+            rt.update(0.016, Size::new(1000.0, 720.0), &b);
+        }
+        // Verify clicking SplitButton while Toast is OPEN still succeeds (no full-screen Toast swallow!).
+        let sbtn_r_open = rt.tree.get(rt.tree.by_id("sbtn").unwrap()).unwrap().rect;
+        let (pr_open, _) = crate::widgets_kit::split_button_rects(sbtn_r_open);
+        let (_, pass_through) = rt.on_pointer(PointerEvent::Pressed { button: MouseButton::Left, position: pr_open.center() }, &b);
+        let _ = rt.on_pointer(PointerEvent::Released { button: MouseButton::Left, position: pr_open.center() }, &b);
+        assert_eq!(pass_through.len(), 1);
+        assert_eq!(pass_through[0].name, "app.run_primary", "open toast must NOT block clicks outside its rect");
+
+        let (tr, ar, _) = crate::widgets_kit::toast_layout(Size::new(1000.0, 720.0), true, 1.0, 0.0);
+        let (_, ta_undo) = rt.on_pointer(PointerEvent::Pressed { button: MouseButton::Left, position: ar.unwrap().center() }, &b);
+        assert_eq!(ta_undo[0].name, "app.undo");
+        let _ = rt.on_pointer(PointerEvent::Released { button: MouseButton::Left, position: ar.unwrap().center() }, &b);
+
+        let grab = Point::new(tr.x + 60.0, tr.center().y);
+        let _ = rt.on_pointer(PointerEvent::Pressed { button: MouseButton::Left, position: grab }, &b);
+        let _ = rt.on_pointer(PointerEvent::Moved(Point::new(grab.x + 110.0, grab.y)), &b);
+        let (_, ta_swipe) = rt.on_pointer(PointerEvent::Released { button: MouseButton::Left, position: Point::new(grab.x + 110.0, grab.y) }, &b);
+        assert_eq!(ta_swipe[0].name, "app.close_toast", "swiping toast > 72px should dismiss it");
+    }
+
+    #[cfg(feature = "accesskit")]
+    #[test]
+    fn accesskit_initial_incremental_and_action_invocation() {
+        let src = r#"
+            window("A11yTest") {
+                col {
+                    button("Save") {
+                        id: "save_btn"
+                        w: 100, h: 32
+                        on_click: app.save()
+                    }
+                    checkbox(app.agree) {
+                        id: "agree_cb"
+                        label: "Accept"
+                        w: 160, h: 28
+                        on_change: app.set_agree(value)
+                    }
+                }
+            }
+        "#;
+        let mut rt = TessRuntime::from_source(src).unwrap();
+        let mut bindings = Bindings::new();
+        bindings.set_bool("app.agree", false);
+        rt.update(0.016, Size::new(400.0, 200.0), &bindings);
+
+        let btn_id = rt.tree.by_id("save_btn").unwrap();
+        let cb_id = rt.tree.by_id("agree_cb").unwrap();
+
+        let initial = rt.a11y_initial_update(1.5);
+        assert!(initial.tree.is_some());
+        let btn_node = initial
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == to_a11y_id(btn_id))
+            .map(|(_, n)| n)
+            .expect("button must be projected");
+        assert_eq!(btn_node.role(), accesskit::Role::Button);
+        assert_eq!(btn_node.label(), Some("Save"));
+        assert!(btn_node.supports_action(accesskit::Action::Click));
+
+        // Idle frame emits no incremental update
+        assert!(rt.a11y_incremental_update(1.5).is_none());
+
+        // Mutating checkbox emits ONLY the changed node
+        bindings.set_bool("app.agree", true);
+        rt.update(0.016, Size::new(400.0, 200.0), &bindings);
+        let inc = rt.a11y_incremental_update(1.5).expect("expected incremental update");
+        assert!(inc.tree.is_none());
+        assert_eq!(inc.nodes.len(), 1);
+        assert_eq!(inc.nodes[0].0, to_a11y_id(cb_id));
+        assert_eq!(inc.nodes[0].1.toggled(), Some(accesskit::Toggled::True));
+
+        // Invoking Click action on button and checkbox triggers runtime actions
+        let (ok, acts) = rt.handle_a11y_action(
+            accesskit::ActionRequest {
+                action: accesskit::Action::Click,
+                target: to_a11y_id(btn_id),
+                data: None,
+            },
+            &bindings,
+        );
+        assert!(ok);
+        assert_eq!(acts[0].name, "app.save");
+
+        let (ok_cb, acts_cb) = rt.handle_a11y_action(
+            accesskit::ActionRequest {
+                action: accesskit::Action::Click,
+                target: to_a11y_id(cb_id),
+                data: None,
+            },
+            &bindings,
+        );
+        assert!(ok_cb);
+        assert_eq!(acts_cb[0].name, "app.set_agree");
+        assert_eq!(acts_cb[0].arg_bool(0), Some(false));
+    }
+
+    #[test]
+    fn focus_trap_cycles_inside_modal_and_restores_focus_on_escape() {
+        let src = r#"
+            window("TrapTest") {
+                stack {
+                    col {
+                        button("Outside1") { id: "o1", w: 100, h: 30 }
+                        button("Outside2") { id: "o2", w: 100, h: 30 }
+                    }
+                    dialog("Confirm") {
+                        id: "dlg"
+                        open: app.open
+                        on_close: app.close_dlg()
+                        row {
+                            button("Cancel") { id: "m1", w: 80, h: 30 }
+                            button("OK") { id: "m2", w: 80, h: 30 }
+                        }
+                    }
+                }
+            }
+        "#;
+        let mut rt = TessRuntime::from_source(src).unwrap();
+        let mut b = Bindings::new();
+        b.set_bool("app.open", false);
+        rt.update(0.016, Size::new(600.0, 400.0), &b);
+
+        // Tab to Outside1
+        rt.on_key(Key::Tab, KeyState::Pressed, &b);
+        let o1 = rt.tree.by_id("o1").unwrap();
+        let m1 = rt.tree.by_id("m1").unwrap();
+        let m2 = rt.tree.by_id("m2").unwrap();
+        assert_eq!(rt.focused_node(), Some(o1));
+
+        // Open dialog -> focus moves into modal and traps Tab between m1 and m2
+        b.set_bool("app.open", true);
+        rt.update(0.016, Size::new(600.0, 400.0), &b);
+        assert_eq!(rt.focused_node(), Some(m1));
+
+        rt.on_key(Key::Tab, KeyState::Pressed, &b);
+        assert_eq!(rt.focused_node(), Some(m2));
+        rt.on_key(Key::Tab, KeyState::Pressed, &b);
+        assert_eq!(rt.focused_node(), Some(m1));
+
+        // Escape closes dialog and restores focus back to Outside1
+        let (consumed, acts) = rt.on_key(Key::Escape, KeyState::Pressed, &b);
+        assert!(consumed);
+        assert_eq!(acts[0].name, "app.close_dlg");
+        assert_eq!(rt.focused_node(), Some(o1));
+    }
+
+    #[test]
+    fn roving_tabindex_arrows_for_menubar_tabs_radio_select_tree_table_navrail() {
+        let src = r#"
+            window("RovingTest") {
+                col {
+                    menu_bar {
+                        id: "mb"
+                        items: app.menus
+                        on_change: app.set_menu(value)
+                    }
+                    tabs(app.tab) {
+                        id: "tb"
+                        items: app.tabs
+                        on_change: app.set_tab(value)
+                    }
+                    row {
+                        radio(app.r1) { id: "r1", label: "A", on_change: app.sel_r(1) }
+                        radio(app.r2) { id: "r2", label: "B", on_change: app.sel_r(2) }
+                    }
+                    select(app.sel) {
+                        id: "sel"
+                        options: app.opts
+                        on_change: app.set_sel(value)
+                    }
+                    tree_view(app.t_sel) {
+                        id: "tv"
+                        items: app.tree
+                        on_change: app.set_tree(value)
+                        on_toggle: app.tog_tree(value)
+                    }
+                    table {
+                        id: "tbl"
+                        columns: app.cols
+                        rows: app.rows
+                        on_change: app.set_row(value)
+                    }
+                    nav_rail(app.nav) {
+                        id: "nr"
+                        items: app.navs
+                        on_change: app.set_nav(value)
+                    }
+                }
+            }
+        "#;
+        let mut rt = TessRuntime::from_source(src).unwrap();
+        let mut b = Bindings::new();
+        let mut m1 = std::collections::HashMap::new();
+        m1.insert("label".into(), UiValue::String("File".into()));
+        let mut m2 = std::collections::HashMap::new();
+        m2.insert("label".into(), UiValue::String("Edit".into()));
+        b.set_list("app.menus", vec![m1, m2]);
+
+        let mut tab1 = std::collections::HashMap::new();
+        tab1.insert("id".into(), UiValue::String("t1".into()));
+        tab1.insert("label".into(), UiValue::String("One".into()));
+        let mut tab2 = std::collections::HashMap::new();
+        tab2.insert("id".into(), UiValue::String("t2".into()));
+        tab2.insert("label".into(), UiValue::String("Two".into()));
+        b.set_list("app.tabs", vec![tab1, tab2]);
+        b.set_str("app.tab", "t1");
+
+        b.set_bool("app.r1", true);
+        b.set_bool("app.r2", false);
+        b.set_str("app.sel", "a");
+        let mut o1 = std::collections::HashMap::new();
+        o1.insert("label".into(), UiValue::String("A".into()));
+        o1.insert("value".into(), UiValue::String("a".into()));
+        b.set_list("app.opts", vec![o1]);
+
+        let mut d1 = std::collections::HashMap::new();
+        d1.insert("id".into(), UiValue::String("dir1".into()));
+        d1.insert("label".into(), UiValue::String("dir1".into()));
+        d1.insert("is_dir".into(), UiValue::Bool(true));
+        d1.insert("expanded".into(), UiValue::Bool(false));
+        let mut d2 = std::collections::HashMap::new();
+        d2.insert("id".into(), UiValue::String("file1".into()));
+        d2.insert("label".into(), UiValue::String("file1".into()));
+        b.set_list("app.tree", vec![d1, d2]);
+        b.set_str("app.t_sel", "dir1");
+
+        let mut c1 = std::collections::HashMap::new();
+        c1.insert("key".into(), UiValue::String("name".into()));
+        c1.insert("label".into(), UiValue::String("Name".into()));
+        b.set_list("app.cols", vec![c1]);
+        let mut rw1 = std::collections::HashMap::new();
+        rw1.insert("id".into(), UiValue::String("r1".into()));
+        rw1.insert("name".into(), UiValue::String("One".into()));
+        rw1.insert("selected".into(), UiValue::Bool(true));
+        let mut rw2 = std::collections::HashMap::new();
+        rw2.insert("id".into(), UiValue::String("r2".into()));
+        rw2.insert("name".into(), UiValue::String("Two".into()));
+        b.set_list("app.rows", vec![rw1, rw2]);
+
+        let mut n1 = std::collections::HashMap::new();
+        n1.insert("id".into(), UiValue::String("home".into()));
+        n1.insert("label".into(), UiValue::String("Home".into()));
+        let mut n2 = std::collections::HashMap::new();
+        n2.insert("id".into(), UiValue::String("settings".into()));
+        n2.insert("label".into(), UiValue::String("Settings".into()));
+        b.set_list("app.navs", vec![n1, n2]);
+        b.set_str("app.nav", "home");
+
+        rt.update(0.016, Size::new(800.0, 600.0), &b);
+
+        // 1. MenuBar ArrowRight
+        rt.set_focus(rt.tree.by_id("mb"));
+        let (_, a) = rt.on_key(Key::ArrowRight, KeyState::Pressed, &b);
+        assert_eq!(a[0].name, "app.set_menu");
+        assert_eq!(a[0].arg_str(0), Some("File"));
+
+        // 2. Tabs ArrowRight
+        rt.set_focus(rt.tree.by_id("tb"));
+        let (_, a) = rt.on_key(Key::ArrowRight, KeyState::Pressed, &b);
+        assert_eq!(a[0].name, "app.set_tab");
+        assert_eq!(a[0].arg_str(0), Some("t2"));
+
+        // 3. Radio sibling ArrowRight moves focus to r2
+        let r2 = rt.tree.by_id("r2").unwrap();
+        rt.set_focus(rt.tree.by_id("r1"));
+        let (_, a) = rt.on_key(Key::ArrowRight, KeyState::Pressed, &b);
+        assert_eq!(rt.focused_node(), Some(r2));
+        assert_eq!(a[0].name, "app.sel_r");
+
+        // 4. Select ArrowDown opens popup, Escape closes it
+        rt.set_focus(rt.tree.by_id("sel"));
+        let (ok, _) = rt.on_key(Key::ArrowDown, KeyState::Pressed, &b);
+        assert!(ok);
+        let (ok, _) = rt.on_key(Key::Escape, KeyState::Pressed, &b);
+        assert!(ok);
+
+        // 5. TreeView ArrowRight expands dir1, ArrowDown moves to file1
+        rt.set_focus(rt.tree.by_id("tv"));
+        let (_, a) = rt.on_key(Key::ArrowRight, KeyState::Pressed, &b);
+        assert_eq!(a[0].name, "app.tog_tree");
+        let (_, a) = rt.on_key(Key::ArrowDown, KeyState::Pressed, &b);
+        assert_eq!(a[0].arg_str(0), Some("file1"));
+
+        // 6. Table ArrowDown moves to r2
+        rt.set_focus(rt.tree.by_id("tbl"));
+        let (_, a) = rt.on_key(Key::ArrowDown, KeyState::Pressed, &b);
+        assert_eq!(a[0].arg_str(0), Some("r2"));
+
+        // 7. NavRail ArrowDown moves to settings
+        rt.set_focus(rt.tree.by_id("nr"));
+        let (_, a) = rt.on_key(Key::ArrowDown, KeyState::Pressed, &b);
+        assert_eq!(a[0].arg_str(0), Some("settings"));
+    }
+
+    #[test]
+    fn rich_text_selection_clipboard_undo_redo_and_ime_preedit() {
+        let src = r#"
+            window("RichText") {
+                col {
+                    input(app.line) {
+                        id: "inp"
+                        w: 240, h: 34
+                        on_change: app.set_line(value)
+                    }
+                    code_view(app.code) {
+                        id: "cv"
+                        w: 300, h: 120
+                        editable: true
+                        on_change: app.set_code(value)
+                    }
+                }
+            }
+        "#;
+        let mut rt = TessRuntime::from_source(src).unwrap();
+        let mut b = Bindings::new();
+        b.set_str("app.line", "hello world");
+        b.set_str("app.code", "let x = 1;");
+        rt.update(0.016, Size::new(500.0, 300.0), &b);
+
+        let inp = rt.tree.by_id("inp").unwrap();
+        rt.set_focus(Some(inp));
+
+        // Double-click word selection via TextEditState
+        if let Some(n) = rt.tree.get_mut(inp) {
+            if let WidgetKind::TextInput(s) = &mut n.widget {
+                s.edit.select_word_at(&s.value, 1);
+                assert_eq!(s.edit.selected_text(&s.value).as_deref(), Some("hello"));
+            }
+        }
+
+        // Ctrl+C copies "hello" to clipboard, then Ctrl+X cuts it
+        rt.on_modifiers(Modifiers {
+            ctrl: true,
+            ..Default::default()
+        });
+        rt.on_key(Key::Character("c".into()), KeyState::Pressed, &b);
+        assert_eq!(rt.clipboard().get_text().as_deref(), Some("hello"));
+
+        let (_, a) = rt.on_key(Key::Character("x".into()), KeyState::Pressed, &b);
+        assert_eq!(a[0].arg_str(0), Some(" world"));
+
+        // Ctrl+V pastes "hello" back -> "hello world"
+        let (_, a) = rt.on_key(Key::Character("v".into()), KeyState::Pressed, &b);
+        assert_eq!(a[0].arg_str(0), Some("hello world"));
+
+        // Ctrl+Z undoes paste -> " world"; Ctrl+Y redoes -> "hello world"
+        let (_, a) = rt.on_key(Key::Character("z".into()), KeyState::Pressed, &b);
+        assert_eq!(a[0].arg_str(0), Some(" world"));
+        let (_, a) = rt.on_key(Key::Character("y".into()), KeyState::Pressed, &b);
+        assert_eq!(a[0].arg_str(0), Some("hello world"));
+
+        // IME pre-edit composition (Turkish dead key / CJK) + Commit on editable CodeView
+        rt.on_modifiers(Modifiers::default());
+        let cv = rt.tree.by_id("cv").unwrap();
+        rt.set_focus(Some(cv));
+        let (ok, _) = rt.on_ime(ImeEvent::Preedit("日本語".into(), Some((0, 6))), &b);
+        assert!(ok);
+        if let Some(n) = rt.tree.get(cv) {
+            if let WidgetKind::CodeView(s) = &n.widget {
+                let (disp, pe, pc) = s.edit.display_with_preedit(&s.value);
+                assert!(disp.starts_with("日本語"));
+                assert_eq!(pe, Some((0, 3)));
+                assert_eq!(pc, Some((0, 2)));
+            }
+        }
+        let (_, a) = rt.on_ime(ImeEvent::Commit("ğüşiöç".into()), &b);
+        assert_eq!(a[0].arg_str(0), Some("ğüşiöçlet x = 1;"));
+    }
+
+    #[test]
+    fn virtual_window_handles_10000_items_without_spawning_nodes() {
+        let total = 10_000usize;
+        let vw = VirtualWindow::new(total, 28.0, 280.0, 0.0).with_overscan(2);
+        let vr0 = vw.compute();
+        assert_eq!(vr0.range, 0..12);
+        assert_eq!(vr0.total_height, 280_000.0);
+        assert_eq!(vw.hit_index(10.0), Some(0));
+        assert_eq!(vw.hit_index(28.5), Some(1));
+
+        let mid_scroll = vw.ensure_visible_scroll(5_000);
+        let vw_mid = VirtualWindow::new(total, 28.0, 280.0, mid_scroll).with_overscan(2);
+        let vr_mid = vw_mid.compute();
+        assert!(vr_mid.range.len() <= 16, "visible range must stay bounded: {:?}", vr_mid.range);
+        assert!(vr_mid.range.contains(&5_000));
+        assert_eq!(vw_mid.hit_index(260.0), Some(5_000));
+
+        // Verify Table with 10,000 rows keeps UiNode count constant (no 10k node slots)
+        let src = r#"
+            window("BigTable") {
+                table {
+                    id: "tbl"
+                    w: 600, h: 300
+                    columns: app.cols
+                    rows: app.rows
+                }
+            }
+        "#;
+        let mut rt = TessRuntime::from_source(src).unwrap();
+        let mut b = Bindings::new();
+        let mut c1 = std::collections::HashMap::new();
+        c1.insert("key".into(), UiValue::String("k".into()));
+        c1.insert("label".into(), UiValue::String("Key".into()));
+        b.set_list("app.cols", vec![c1]);
+        let rows: Vec<_> = (0..10_000)
+            .map(|i| {
+                let mut m = std::collections::HashMap::new();
+                m.insert("id".into(), UiValue::String(format!("r{i}")));
+                m.insert("k".into(), UiValue::String(format!("Item {i}")));
+                m
+            })
+            .collect();
+        b.set_list("app.rows", rows);
+        rt.update(0.016, Size::new(640.0, 360.0), &b);
+        assert!(
+            rt.tree.live_node_count() < 10,
+            "10k-row Table must not spawn 10k UiNodes, got {}",
+            rt.tree.live_node_count()
+        );
+    }
+
+    #[test]
+    fn internal_drag_and_drop_and_external_file_drop() {
+        let src = r#"
+            window("DnDTest") {
+                row {
+                    button("Source") { id: "src", w: 100, h: 40 }
+                    surface {
+                        id: "dst"
+                        w: 200, h: 80
+                        drop_accept: "files,text"
+                        on_drop: app.handle_drop(value)
+                    }
+                    surface {
+                        id: "reject"
+                        w: 120, h: 80
+                        drop_accept: "image"
+                        on_drop: app.handle_img(value)
+                    }
+                }
+            }
+        "#;
+        let mut rt = TessRuntime::from_source(src).unwrap();
+        let b = Bindings::new();
+        rt.update(0.016, Size::new(600.0, 200.0), &b);
+
+        let src_id = rt.tree.by_id("src").unwrap();
+        let dst_id = rt.tree.by_id("dst").unwrap();
+        let dst_r = rt.tree.get(dst_id).unwrap().rect;
+        let rej_r = rt.tree.get(rt.tree.by_id("reject").unwrap()).unwrap().rect;
+
+        // 1. Internal drag -> over rejecting target (not accepted) -> over accepting target (accepted & dropped)
+        rt.begin_drag(Some(src_id), DragPayload::Text("layer_1".into()), Point::new(50.0, 20.0), "Layer 1");
+        rt.on_pointer(PointerEvent::Moved(rej_r.center()), &b);
+        assert!(!rt.drag_drop_state().unwrap().accepted);
+
+        rt.on_pointer(PointerEvent::Moved(dst_r.center()), &b);
+        assert_eq!(rt.drag_drop_state().unwrap().active_target, Some(dst_id));
+        assert!(rt.drag_drop_state().unwrap().accepted);
+
+        let (ok, acts) = rt.on_pointer(
+            PointerEvent::Released {
+                button: MouseButton::Left,
+                position: dst_r.center(),
+            },
+            &b,
+        );
+        assert!(ok);
+        assert!(rt.drag_drop_state().is_none());
+        assert_eq!(acts[0].name, "app.handle_drop");
+        assert_eq!(acts[0].arg_str(0), Some("layer_1"));
+
+        // 2. OS external file drop
+        rt.on_pointer(PointerEvent::Moved(dst_r.center()), &b);
+        let (_, _) = rt.on_file_drop(
+            tessera_core::FileDropEvent::Hovered(std::path::PathBuf::from("sprite.png")),
+            &b,
+        );
+        assert!(rt.drag_drop_state().is_some());
+        let (ok, acts) = rt.on_file_drop(
+            tessera_core::FileDropEvent::Dropped(std::path::PathBuf::from("sprite.png")),
+            &b,
+        );
+        assert!(ok);
+        assert!(rt.drag_drop_state().is_none());
+        assert_eq!(acts[0].name, "app.handle_drop");
+    }
+
+    #[test]
+    fn marquee_selection_intersects_expected_items() {
+        let items = vec![
+            Rect::new(10.0, 10.0, 40.0, 40.0),
+            Rect::new(60.0, 10.0, 40.0, 40.0),
+            Rect::new(120.0, 10.0, 40.0, 40.0),
+            Rect::new(10.0, 80.0, 40.0, 40.0),
+        ];
+        let mut rt = TessRuntime::from_source("window(\"Marquee\") { col {} }").unwrap();
+        rt.begin_marquee(Point::new(105.0, 55.0));
+        // Drag backwards (bottom-right -> top-left) to test normalization
+        let b = Bindings::new();
+        rt.on_pointer(PointerEvent::Moved(Point::new(20.0, 20.0)), &b);
+        assert_eq!(rt.marquee_state().intersects_indices(&items), vec![0, 1]);
+        let done = rt.finish_marquee();
+        assert!(done.is_some());
+        assert!(!rt.marquee_state().active);
+    }
+
+    #[test]
+    fn dock_space_split_zones_reorder_and_collapse() {
+        let mut ds = DockSpaceState::new(vec![
+            DockTab::new("scene", "Scene"),
+            DockTab::new("inspector", "Inspector"),
+            DockTab::new("console", "Console"),
+        ]);
+        let root_r = Rect::new(0.0, 0.0, 1000.0, 600.0);
+
+        // 1. Drop zone classification (Left/Right/Top/Bottom/Center)
+        assert_eq!(hit_test_dock_drop_zone(root_r, Point::new(100.0, 300.0)), Some(DockDropZone::Left));
+        assert_eq!(hit_test_dock_drop_zone(root_r, Point::new(900.0, 300.0)), Some(DockDropZone::Right));
+        assert_eq!(hit_test_dock_drop_zone(root_r, Point::new(500.0, 60.0)), Some(DockDropZone::Top));
+        assert_eq!(hit_test_dock_drop_zone(root_r, Point::new(500.0, 540.0)), Some(DockDropZone::Bottom));
+        assert_eq!(hit_test_dock_drop_zone(root_r, Point::new(500.0, 300.0)), Some(DockDropZone::Center));
+
+        // 2. Preview rect matches expected halves
+        assert_eq!(preview_rect_for_zone(root_r, DockDropZone::Right).x, 500.0);
+        assert_eq!(preview_rect_for_zone(root_r, DockDropZone::Bottom).height, 300.0);
+
+        // 3. Move "inspector" to Right -> creates horizontal split (2 leaves)
+        assert!(move_tab_to_zone(&mut ds, 1, "inspector", 1, DockDropZone::Right));
+        assert_eq!(ds.leaf_count(), 2);
+        let lay = layout_dock_tree(ds.root.as_ref().unwrap(), root_r);
+        assert_eq!(lay.leaves.len(), 2);
+        assert_eq!(lay.dividers.len(), 1);
+        let right_leaf = lay.leaves[1].node_id;
+
+        // 4. Move "console" to Center of right leaf -> reorders across splits (still 2 leaves)
+        assert!(move_tab_to_zone(&mut ds, 1, "console", right_leaf, DockDropZone::Center));
+        assert_eq!(ds.leaf_count(), 2);
+        assert_eq!(ds.tab_count(), 3);
+
+        // 5. Close last tab in left leaf ("scene") -> collapses empty leaf back to 1
+        assert!(close_tab(&mut ds, 1, "scene").is_some());
+        assert_eq!(ds.leaf_count(), 1);
+        assert_eq!(ds.tab_count(), 2);
+
+        // 6. Verify WidgetKind::DockSpace stays compact in UiTree & parses from .tess
+        let src = r#"
+            window("DockTest") {
+                dock_space {
+                    id: "dock"
+                    grow: 1
+                    items: app.tabs
+                }
+            }
+        "#;
+        let mut rt = TessRuntime::from_source(src).unwrap();
+        let mut b = Bindings::new();
+        let mut t1 = std::collections::HashMap::new();
+        t1.insert("id".into(), UiValue::String("a".into()));
+        t1.insert("title".into(), UiValue::String("Editor".into()));
+        let mut t2 = std::collections::HashMap::new();
+        t2.insert("id".into(), UiValue::String("b".into()));
+        t2.insert("title".into(), UiValue::String("Output".into()));
+        b.set_list("app.tabs", vec![t1, t2]);
+        rt.update(0.016, Size::new(900.0, 600.0), &b);
+        assert!(std::mem::size_of::<WidgetKind>() <= 64);
+        assert!(rt.tree.by_id("dock").is_some());
+    }
+
+    #[test]
+    fn batch_a_all_form_and_selection_widgets_work() {
+        // 1. UnitInput arithmetic expression evaluator
+        assert_eq!(widgets_form::eval_math_expr("100 + 50 * 2"), Some(200.0));
+        assert_eq!(widgets_form::eval_math_expr("(100px + 20px) / 2"), Some(60.0));
+        assert_eq!(widgets_form::eval_math_expr("45deg + 45deg"), Some(90.0));
+
+        // 2. Date calendar helpers
+        assert_eq!(widgets_form::days_in_month(2024, 2), 29);
+        assert_eq!(widgets_form::days_in_month(2026, 2), 28);
+        assert_eq!(widgets_form::parse_ymd("2026-12-28"), Some((2026, 12, 28)));
+        assert_eq!(widgets_form::parse_hm("14:35"), Some((14, 35)));
+
+        let src = r#"
+            window("BatchA") {
+                col {
+                    range_slider {
+                        id: "rs"
+                        w: 240, h: 44
+                        min: 0, max: 100, min_val: 20, max_val: 80
+                        on_change: app.set_range(value)
+                    }
+                    date_picker(app.date) {
+                        id: "dp"
+                        w: 200, h: 36
+                        on_change: app.set_date(value)
+                    }
+                    time_picker(app.time) {
+                        id: "tp"
+                        w: 160, h: 36
+                        on_change: app.set_time(value)
+                    }
+                    multi_select(app.tags) {
+                        id: "ms"
+                        w: 280, h: 38
+                        allow_custom: true
+                        options: app.opts
+                        on_change: app.set_tags(value)
+                    }
+                    color_wheel(app.col) {
+                        id: "cw"
+                        w: 200, h: 212
+                        on_change: app.set_col(value)
+                    }
+                    unit_input(app.w) {
+                        id: "ui"
+                        w: 180, h: 34
+                        unit: "px"
+                        on_change: app.set_w(value)
+                    }
+                    hotkey_input(app.hk) {
+                        id: "hk"
+                        w: 200, h: 36
+                        on_change: app.set_hk(value)
+                        on_clear: app.clear_hk()
+                    }
+                    search_filter_bar(app.q) {
+                        id: "sfb"
+                        w: 360, h: 38
+                        filters: app.filters
+                        on_change: app.set_q(value)
+                        on_toggle: app.tog_filter(value)
+                    }
+                }
+            }
+        "#;
+        let mut rt = TessRuntime::from_source(src).unwrap();
+        let mut b = Bindings::new();
+        b.set_str("app.date", "2026-12-28");
+        b.set_str("app.time", "09:00");
+        b.set_str("app.q", "");
+        b.set_list("app.opts", vec![]);
+        b.set(
+            "app.filters",
+            UiValue::Tuple(vec![UiValue::String("Rust".into()), UiValue::String("UI".into())]),
+        );
+        rt.update(0.016, Size::new(800.0, 900.0), &b);
+        assert!(std::mem::size_of::<WidgetKind>() <= 64);
+
+        // UnitInput: type "100 + 50 * 2" + Enter -> 200
+        let ui = rt.tree.by_id("ui").unwrap();
+        rt.set_focus(Some(ui));
+        for ch in "100+50*2".chars() {
+            rt.on_key(Key::Character(ch.to_string()), KeyState::Pressed, &b);
+        }
+        let (_, a) = rt.on_key(Key::Enter, KeyState::Pressed, &b);
+        assert_eq!(a[0].name, "app.set_w");
+        assert_eq!(a[0].arg_f32(0), Some(200.0));
+
+        // HotkeyInput: enter recording mode, press Ctrl+Shift+S
+        let hk = rt.tree.by_id("hk").unwrap();
+        if let Some(n) = rt.tree.get_mut(hk) {
+            if let WidgetKind::HotkeyInput(s) = &mut n.widget {
+                s.recording = true;
+            }
+        }
+        rt.set_focus(Some(hk));
+        rt.on_modifiers(Modifiers { ctrl: true, shift: true, ..Default::default() });
+        let (_, a) = rt.on_key(Key::Character("s".into()), KeyState::Pressed, &b);
+        rt.on_modifiers(Modifiers::default());
+        assert_eq!(a[0].name, "app.set_hk");
+        assert_eq!(a[0].arg_str(0), Some("Ctrl+Shift+S"));
+
+        // MultiSelect: allow_custom Enter adds "custom"
+        let ms = rt.tree.by_id("ms").unwrap();
+        rt.set_focus(Some(ms));
+        for ch in "custom".chars() {
+            rt.on_key(Key::Character(ch.to_string()), KeyState::Pressed, &b);
+        }
+        let (_, a) = rt.on_key(Key::Enter, KeyState::Pressed, &b);
+        assert_eq!(a[0].name, "app.set_tags");
+        rt.on_key(Key::Escape, KeyState::Pressed, &b);
+
+        // SearchFilterBar: type "abc" -> on_change("abc")
+        let sfb = rt.tree.by_id("sfb").unwrap();
+        rt.set_focus(Some(sfb));
+        let (_, a) = rt.on_key(Key::Character("a".into()), KeyState::Pressed, &b);
+        assert_eq!(a[0].name, "app.set_q");
+        assert_eq!(a[0].arg_str(0), Some("a"));
+
+        // RangeSlider: drag right edge -> updates max_val near 100
+        let rs = rt.tree.by_id("rs").unwrap();
+        let rs_r = rt.tree.get(rs).unwrap().rect;
+        let (_, a) = rt.on_pointer(
+            PointerEvent::Pressed { button: MouseButton::Left, position: Point::new(rs_r.right() - 12.0, rs_r.center().y) },
+            &b,
+        );
+        assert_eq!(a[0].name, "app.set_range");
+    }
+
+    #[test]
+    fn batch_b_panels_overlays_menus_and_navigation_work() {
+        let src = r#"
+            window("BatchB") {
+                stack {
+                    col {
+                        pagination {
+                            id: "pg"
+                            w: 320, h: 36
+                            page: 1, total_pages: 5
+                            on_change: app.set_page(value)
+                        }
+                        wizard_steps {
+                            id: "wz"
+                            w: 400, h: 60
+                            steps: app.steps
+                            active_step: 0
+                            on_change: app.set_step(value)
+                        }
+                        path_bar(app.path) {
+                            id: "pb"
+                            w: 300, h: 36
+                            on_change: app.set_path(value)
+                        }
+                        drawer_panel("Tools") {
+                            id: "dp"
+                            side: "left"
+                            on_toggle: app.tog_dp(value)
+                        }
+                        drop_zone("Drop here") {
+                            id: "dz"
+                            w: 240, h: 120
+                            accept: "files"
+                            on_drop: app.got_file(value)
+                        }
+                    }
+                    alert_dialog("Delete?") {
+                        id: "ad"
+                        open: app.alert
+                        on_confirm: app.confirm_del()
+                        on_cancel: app.cancel_del()
+                    }
+                    radial_menu {
+                        id: "rm"
+                        open: app.radial
+                        items: app.radial_items
+                        on_change: app.pick_rad(value)
+                        on_close: app.close_rad()
+                    }
+                    floating_panel("Mini") {
+                        id: "fp"
+                        open: app.float_open
+                        x: 100, y: 100, w: 220, h: 160
+                        on_move: app.move_fp(value)
+                        on_close: app.close_fp()
+                    }
+                    notification_stack {
+                        id: "ns"
+                        items: app.notes
+                        on_close: app.close_note(value)
+                    }
+                }
+            }
+        "#;
+        let mut rt = TessRuntime::from_source(src).unwrap();
+        let mut b = Bindings::new();
+        b.set_bool("app.alert", false);
+        b.set_bool("app.radial", false);
+        b.set_bool("app.float_open", true);
+        b.set_str("app.path", "src/ui/main.tess");
+        b.set("app.steps", UiValue::Tuple(vec![UiValue::String("A".into()), UiValue::String("B".into()), UiValue::String("C".into())]));
+        let mut r1 = std::collections::HashMap::new();
+        r1.insert("id".into(), UiValue::String("copy".into()));
+        r1.insert("label".into(), UiValue::String("Copy".into()));
+        let mut r2 = std::collections::HashMap::new();
+        r2.insert("id".into(), UiValue::String("paste".into()));
+        r2.insert("label".into(), UiValue::String("Paste".into()));
+        b.set_list("app.radial_items", vec![r1, r2]);
+        let mut n1 = std::collections::HashMap::new();
+        n1.insert("id".into(), UiValue::String("n1".into()));
+        n1.insert("message".into(), UiValue::String("Saved".into()));
+        n1.insert("ttl".into(), UiValue::Number(0.5));
+        b.set_list("app.notes", vec![n1]);
+
+        rt.update(0.016, Size::new(900.0, 700.0), &b);
+        assert!(std::mem::size_of::<WidgetKind>() <= 64);
+
+        // NotificationStack auto-dismisses after ttl=0.5s
+        rt.update(0.6, Size::new(900.0, 700.0), &b);
+        if let WidgetKind::NotificationStack(s) = &rt.tree.get(rt.tree.by_id("ns").unwrap()).unwrap().widget {
+            assert!(s.items.is_empty(), "notification should auto-dismiss after TTL");
+        }
+
+        // AlertDialog confirm click
+        b.set_bool("app.alert", true);
+        rt.update(0.016, Size::new(900.0, 700.0), &b);
+        let (_, conf_r, _) = widgets_overlay::alert_dialog_rects(Size::new(900.0, 700.0), 1.0);
+        let (_, a) = rt.on_pointer(PointerEvent::Pressed { button: MouseButton::Left, position: conf_r.center() }, &b);
+        assert_eq!(a[0].name, "app.confirm_del");
+        b.set_bool("app.alert", false);
+        rt.update(0.016, Size::new(900.0, 700.0), &b);
+
+        // RadialMenu angle hit-test
+        let rm = rt.tree.by_id("rm").unwrap();
+        if let Some(n) = rt.tree.get_mut(rm) {
+            if let WidgetKind::RadialMenu(s) = &mut n.widget {
+                s.open = true;
+                s.anchor_pos = Some(Point::new(400.0, 300.0));
+                assert_eq!(widgets_overlay::radial_menu_hit_index(s, Point::new(480.0, 300.0)), Some(0));
+                assert_eq!(widgets_overlay::radial_menu_hit_index(s, Point::new(320.0, 300.0)), Some(1));
+                s.open = false;
+            }
+        }
+
+        // PathBar edit mode + Enter commit
+        let pb = rt.tree.by_id("pb").unwrap();
+        rt.set_focus(Some(pb));
+        if let Some(n) = rt.tree.get_mut(pb) {
+            if let WidgetKind::PathBar(s) = &mut n.widget { s.editing = true; }
+        }
+        let (_, a) = rt.on_key(Key::Enter, KeyState::Pressed, &b);
+        assert_eq!(a[0].name, "app.set_path");
+    }
+
+    #[test]
+    fn batch_c_virtual_grid_curve_sparkline_node_graph_and_history_work() {
+        let src = r#"
+            window("BatchC") {
+                col {
+                    virtual_grid {
+                        id: "vg"
+                        w: 380, h: 220
+                        item_w: 112, item_h: 96
+                        items: app.grid_items
+                        on_change: app.sel_grid(value)
+                    }
+                    curve_editor {
+                        id: "ce"
+                        w: 240, h: 180
+                        snap: 0.05
+                        grid: true
+                        on_change: app.set_curve(value)
+                    }
+                    sparkline {
+                        id: "sp"
+                        w: 220, h: 56
+                        mode: "area"
+                        data: app.series
+                    }
+                    node_graph {
+                        id: "ng"
+                        w: 400, h: 220
+                        on_connect: app.connected(value)
+                    }
+                    history_list {
+                        id: "hl"
+                        w: 240, h: 160
+                        items: app.history
+                        active_index: 1
+                        on_change: app.jump_hist(value)
+                    }
+                }
+            }
+        "#;
+        let mut rt = TessRuntime::from_source(src).unwrap();
+        let mut b = Bindings::new();
+        let gitems: Vec<_> = (0..10_000)
+            .map(|i| {
+                let mut m = std::collections::HashMap::new();
+                m.insert("id".into(), UiValue::String(format!("g{i}")));
+                m.insert("label".into(), UiValue::String(format!("Tile {i}")));
+                m
+            })
+            .collect();
+        b.set_list("app.grid_items", gitems);
+        b.set(
+            "app.series",
+            UiValue::Tuple(vec![UiValue::Number(1.0), UiValue::Number(4.0), UiValue::Number(2.0), UiValue::Number(7.0)]),
+        );
+        let hitems: Vec<_> = (0..5)
+            .map(|i| {
+                let mut m = std::collections::HashMap::new();
+                m.insert("label".into(), UiValue::String(format!("Step {i}")));
+                m
+            })
+            .collect();
+        b.set_list("app.history", hitems);
+        rt.update(0.016, Size::new(800.0, 900.0), &b);
+
+        // 1. 10,000-item VirtualGrid spawns constant UiNode count
+        assert!(rt.tree.live_node_count() < 12, "VirtualGrid must not spawn 10k UiNodes");
+        assert!(std::mem::size_of::<WidgetKind>() <= 64);
+
+        // 2. VirtualGrid hit-test item 0
+        let vg = rt.tree.by_id("vg").unwrap();
+        let vg_r = rt.tree.get(vg).unwrap().rect;
+        let (_, a) = rt.on_pointer(PointerEvent::Pressed { button: MouseButton::Left, position: Point::new(vg_r.x + 24.0, vg_r.y + 24.0) }, &b);
+        assert_eq!(a[0].name, "app.sel_grid");
+        assert_eq!(a[0].arg_str(0), Some("g0"));
+
+        // 3. HistoryList jump to index 0
+        let hl = rt.tree.by_id("hl").unwrap();
+        let hl_r = rt.tree.get(hl).unwrap().rect;
+        let (_, a) = rt.on_pointer(PointerEvent::Pressed { button: MouseButton::Left, position: Point::new(hl_r.x + 40.0, hl_r.y + 12.0) }, &b);
+        assert_eq!(a[0].name, "app.jump_hist");
+        assert_eq!(a[0].arg_f32(0), Some(0.0));
+
+        // 4. NodeGraph pin connect & delete selected
+        let ng = rt.tree.by_id("ng").unwrap();
+        if let Some(n) = rt.tree.get_mut(ng) {
+            if let WidgetKind::NodeGraph(s) = &mut n.widget {
+                s.nodes = vec![
+                    GraphNode { id: "a".into(), title: "A".into(), x: 20.0, y: 20.0, w: 120.0, h: 64.0, inputs: vec![], outputs: vec!["out".into()], selected: true },
+                    GraphNode { id: "b".into(), title: "B".into(), x: 200.0, y: 20.0, w: 120.0, h: 64.0, inputs: vec!["in".into()], outputs: vec![], selected: false },
+                ];
+                s.edges.push(GraphEdge { from_node: "a".into(), from_pin: 0, to_node: "b".into(), to_pin: 0 });
+            }
+        }
+        rt.set_focus(Some(ng));
+        let (ok, _) = rt.on_key(Key::Delete, KeyState::Pressed, &b);
+        assert!(ok);
+        if let WidgetKind::NodeGraph(s) = &rt.tree.get(ng).unwrap().widget {
+            assert_eq!(s.nodes.len(), 1);
+            assert!(s.edges.is_empty());
+        }
+
+        // 5. CurveEditor screen<->curve roundtrip
+        let ce = rt.tree.by_id("ce").unwrap();
+        let ce_r = rt.tree.get(ce).unwrap().rect;
+        if let WidgetKind::CurveEditor(s) = &rt.tree.get(ce).unwrap().widget {
+            let p = widgets_data::curve_to_screen(ce_r, s, 0.5, 0.5);
+            let (cx, cy) = widgets_data::screen_to_curve(ce_r, s, p);
+            assert!((cx - 0.5).abs() < 0.06 && (cy - 0.5).abs() < 0.06);
+        }
     }
 }

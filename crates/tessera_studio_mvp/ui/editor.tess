@@ -1,0 +1,245 @@
+// Tessera Studio — Görsel .tess UI Editörü (v0.1 MVP)
+window("Tessera Studio — Visual Editor") {
+    theme: "system"
+    pastel_filter: true
+    bg: theme.surface_low
+    border: (1, theme.outline)
+    radius: app.win_radius
+
+    row {
+        h: 44
+        bg: theme.surface_low
+        padding: (14, 0)
+        gap: 10
+        align: center
+        draggable: true
+
+        icon("logo") { w: 18, h: 18, color: theme.primary }
+        text("Tessera Studio") { w: 112, size: 13.5, weight: bold, color: theme.on_surface }
+        badge("v0.1 MVP") { w: 68, h: 20, size: 10, bg: theme.primary_container, color: theme.on_primary_container }
+
+        spacer()
+
+        button("output.tess Kaydet") {
+            w: 146, h: 28, radius: 6, size: 11.5, weight: bold
+            icon: "send"
+            variant: "filled", tone: "primary"
+            on_click: app.save_tess()
+        }
+
+        button(app.mode_label) {
+            w: 62, h: 26, radius: 6, size: 11.2
+            variant: "outlined"
+            on_click: app.toggle_dark_mode()
+        }
+
+        row {
+            h: 44, gap: 2, align: center
+            icon_button("minimize") {
+                w: 30, h: 26, radius: 5
+                hover { bg: theme.state_hover, color: theme.on_surface }
+                on_click: app.win_minimize()
+            }
+            icon_button("maximize") {
+                w: 30, h: 26, radius: 5
+                window_button: maximize
+                hover { bg: theme.state_hover, color: theme.on_surface }
+                on_click: app.win_maximize()
+            }
+            icon_button("close") {
+                w: 30, h: 26, radius: 5
+                hover { bg: theme.danger, color: #FFFFFF }
+                on_click: app.win_close()
+            }
+        }
+    }
+
+    divider()
+
+    stack {
+        grow: 1
+
+        row {
+            anchor: fill
+            bg: theme.surface_low
+            padding: (10, 10)
+            gap: 10
+
+            col {
+                w: 248
+                bg: theme.surface_high
+                border: (1, theme.outline_subtle)
+                radius: 10
+                padding: (10, 10)
+                gap: 8
+
+                text("BİLEŞEN PALETİ") { size: 10.5, weight: bold, color: theme.on_surface_muted }
+                row {
+                    h: 28, gap: 6
+                    button("+ Button") { grow: 1, h: 28, radius: 6, size: 11, variant: "tonal", tone: "primary", on_click: app.add_node("button") }
+                    button("+ Text") { grow: 1, h: 28, radius: 6, size: 11, variant: "outlined", on_click: app.add_node("text") }
+                }
+                row {
+                    h: 28, gap: 6
+                    button("+ Input") { grow: 1, h: 28, radius: 6, size: 11, variant: "outlined", on_click: app.add_node("input") }
+                    button("+ Toggle") { grow: 1, h: 28, radius: 6, size: 11, variant: "outlined", on_click: app.add_node("toggle") }
+                }
+                row {
+                    h: 28, gap: 6
+                    button("+ Slider") { grow: 1, h: 28, radius: 6, size: 11, variant: "outlined", on_click: app.add_node("slider") }
+                    button("+ Badge") { grow: 1, h: 28, radius: 6, size: 11, variant: "outlined", on_click: app.add_node("badge") }
+                }
+                row {
+                    h: 28, gap: 6
+                    button("+ Row") { grow: 1, h: 28, radius: 6, size: 11, variant: "outlined", on_click: app.add_node("row") }
+                    button("+ Col") { grow: 1, h: 28, radius: 6, size: 11, variant: "outlined", on_click: app.add_node("col") }
+                }
+                row {
+                    h: 28, gap: 6
+                    button("+ Card") { grow: 1, h: 28, radius: 6, size: 11, variant: "outlined", on_click: app.add_node("surface") }
+                    button("+ Callout") { grow: 1, h: 28, radius: 6, size: 11, variant: "outlined", on_click: app.add_node("callout") }
+                }
+
+                divider()
+
+                row {
+                    h: 20, align: center
+                    text("HİYERARŞİ (AĞAÇ)") { grow: 1, size: 10.5, weight: bold, color: theme.on_surface_muted }
+                    icon_button("trash") {
+                        w: 22, h: 22, radius: 4, tooltip: "Seçili öğeyi sil"
+                        hover { bg: theme.danger_container, color: theme.on_danger_container }
+                        on_click: app.delete_selected()
+                    }
+                }
+
+                tree_view(app.selected_id) {
+                    grow: 1
+                    items: app.tree_items
+                    on_select: app.select_node(value)
+                }
+
+                row {
+                    h: 28, gap: 6
+                    button("Yukarı") { grow: 1, h: 28, radius: 6, size: 11, variant: "ghost", on_click: app.move_up() }
+                    button("Aşağı") { grow: 1, h: 28, radius: 6, size: 11, variant: "ghost", on_click: app.move_down() }
+                }
+            }
+
+            col {
+                grow: 1
+                gap: 10
+
+                col {
+                    grow: 1.35
+                    bg: theme.surface
+                    border: (1, theme.outline_subtle)
+                    radius: 10
+                    padding: (12, 12)
+                    gap: 8
+
+                    row {
+                        h: 24, align: center
+                        text("Canlı Tuval Önizleme") { grow: 1, size: 12.5, weight: bold, color: theme.on_surface }
+                        badge(app.node_count_label) { w: 74, h: 20, size: 10, bg: theme.surface_high, color: theme.on_surface_soft }
+                    }
+
+                    surface {
+                        grow: 1
+                        bg: theme.surface_lowest
+                        border: (1, theme.outline_subtle)
+                        radius: 8
+                        clip: true
+                        viewport("designer_canvas") { grow: 1 }
+                    }
+                }
+
+                col {
+                    grow: 1
+                    bg: theme.surface_high
+                    border: (1, theme.outline_subtle)
+                    radius: 10
+                    padding: (12, 10)
+                    gap: 6
+
+                    row {
+                        h: 22, align: center
+                        text("Üretilen .tess Kodu (Canlı)") { grow: 1, size: 12, weight: bold, color: theme.on_surface }
+                        badge("UTF-8 · DSL") { w: 76, h: 19, size: 10, font: mono, bg: theme.info_container, color: theme.on_info_container }
+                    }
+
+                    code_view(app.generated_tess) {
+                        grow: 1
+                        language: "tess"
+                        editable: false
+                    }
+                }
+            }
+
+            col {
+                w: 280
+                bg: theme.surface_high
+                border: (1, theme.outline_subtle)
+                radius: 10
+                padding: (12, 12)
+                gap: 10
+
+                row {
+                    h: 22, align: center
+                    text("ÖZELLİK DENETÇİSİ") { grow: 1, size: 10.5, weight: bold, color: theme.on_surface_muted }
+                    badge(app.sel_kind_label) { w: 72, h: 19, size: 10, font: mono, bg: theme.primary_container, color: theme.on_primary_container }
+                }
+
+                col {
+                    gap: 4
+                    text("Metin / Etiket") { size: 11.5, weight: bold, color: theme.on_surface_soft }
+                    input(app.sel_label) {
+                        placeholder: "Bileşen metni..."
+                        on_change: app.set_sel_label(value)
+                    }
+                }
+
+                property_grid("Yerleşim & Boyut") {
+                    icon: "sliders", padding: (8, 6), gap: 6, expanded: true
+                    stepper(app.sel_w) { label: "Genişlik", min: 0, max: 600, step: 8, suffix: "px", on_change: app.set_sel_w(value) }
+                    stepper(app.sel_h) { label: "Yükseklik", min: 20, max: 300, step: 4, suffix: "px", on_change: app.set_sel_h(value) }
+                    stepper(app.sel_radius) { label: "Köşe (r)", min: 0, max: 32, step: 2, suffix: "px", on_change: app.set_sel_radius(value) }
+                    stepper(app.sel_gap) { label: "Gap", min: 0, max: 40, step: 2, suffix: "px", on_change: app.set_sel_gap(value) }
+                }
+
+                col {
+                    gap: 4
+                    text("Vurgu / Arka Plan Rengi") { size: 11.5, weight: bold, color: theme.on_surface_soft }
+                    color_picker(app.sel_color) { h: 164, on_change: app.set_sel_color(value) }
+                }
+
+                spacer()
+
+                callout("İpucu") {
+                    variant: "info"
+                    description: "Sol paletten bileşen ekle, sağdan özelliklerini değiştir ve 'output.tess Kaydet' ile dışa aktar."
+                }
+            }
+        }
+
+        toast(app.toast_msg) {
+            open: app.toast_open
+            tone: "ok"
+            action_label: ""
+            progress: app.toast_progress
+            on_close: app.close_toast()
+        }
+    }
+
+    divider()
+    row {
+        h: 26
+        bg: theme.surface_low
+        padding: (14, 0)
+        gap: 10
+        align: center
+
+        surface { w: 7, h: 7, radius: 4, bg: theme.ok }
+        text(app.status_text) { grow: 1, size: 11, color: theme.on_surface_soft }
+        text(app.fps_label) { w: 100, size: 11, font: mono, color: theme.on_surface_muted }
+    }
+}

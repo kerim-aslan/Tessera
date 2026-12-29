@@ -17,10 +17,11 @@ use tessera_render::FontKind;
 use crate::anim_state::ControlAnim;
 use crate::tree::{
     AlignKind, AnchorKind, BindingTarget, CommandItem, CrumbItem, KeyframeKind, KeyframePoint,
-    LayerItem, LayoutStyle, LogEntry, MenuItem, NodeId, PropBinding, ScopeId, SelectOption,
-    ShaderSpec, StyleOverrides, TabItem, TableColumn, TableRow, TimelineTrack, ToolItem, TreeItem,
-    UiNode, UiTree, VisualStyle, WidgetKind,
+    LayerItem, LayoutStyle, LogEntry, MenuItem, NavItem, NodeId, PropBinding, ScopeId,
+    SelectOption, ShaderSpec, StyleOverrides, TabItem, TableColumn, TableRow, TimelineTrack,
+    ToolItem, TreeItem, UiNode, UiTree, VisualStyle, WidgetKind,
 };
+use tessera_theme::{Density, ElevationLevel, MaterialKind};
 use crate::value::{parse_hex_color, Bindings, UiValue};
 use crate::widget::WidgetRegistry;
 use crate::widgets_studio::rgb_to_hsv;
@@ -83,6 +84,30 @@ pub fn is_dynamic_expr(expr: &Expr) -> bool {
                 | "minimize"
                 | "maximize"
                 | "close"
+                | "solid"
+                | "tonal"
+                | "outline"
+                | "ghost"
+                | "link"
+                | "compact"
+                | "spacious"
+                | "glass"
+                | "glass_clear"
+                | "mica"
+                | "flat"
+                | "layer"
+                | "control"
+                | "card"
+                | "tooltip"
+                | "flyout"
+                | "modal"
+                | "system"
+                | "porcelain"
+                | "sage"
+                | "clay"
+                | "rose"
+                | "dusk"
+                | "obsidian"
         ),
         Expr::Tuple(v) => v.iter().any(is_dynamic_expr),
         Expr::Call { callee, args } => {
@@ -416,7 +441,7 @@ fn spawn_node(
     if let Some(n) = tree.get_mut(id) {
         n.owned_scope = owned_scope;
         n.bindings = node_bindings;
-        if n.in_segmented && matches!(n.widget, WidgetKind::Button { .. }) {
+        if n.in_segmented && matches!(n.widget, WidgetKind::Button(_)) {
             n.style.hover.bg = None;
             n.style.hover.border_color = None;
             n.style.border_width = 0.0;
@@ -520,6 +545,54 @@ fn populate_items(
                     }
                     continue;
                 }
+                if name == "on_drop" {
+                    if let Some(n) = tree.get_mut(owner) {
+                        n.on_drop = Some(value.clone());
+                    }
+                    continue;
+                }
+                if name == "on_clear" {
+                    if let Some(n) = tree.get_mut(owner) {
+                        n.on_clear = Some(value.clone());
+                    }
+                    continue;
+                }
+                if name == "on_confirm" {
+                    if let Some(n) = tree.get_mut(owner) {
+                        n.on_confirm = Some(value.clone());
+                    }
+                    continue;
+                }
+                if name == "on_cancel" {
+                    if let Some(n) = tree.get_mut(owner) {
+                        n.on_cancel = Some(value.clone());
+                    }
+                    continue;
+                }
+                if name == "on_move" {
+                    if let Some(n) = tree.get_mut(owner) {
+                        n.on_move = Some(value.clone());
+                    }
+                    continue;
+                }
+                if name == "on_resize" {
+                    if let Some(n) = tree.get_mut(owner) {
+                        n.on_resize = Some(value.clone());
+                    }
+                    continue;
+                }
+                if name == "on_connect" {
+                    if let Some(n) = tree.get_mut(owner) {
+                        n.on_connect = Some(value.clone());
+                    }
+                    continue;
+                }
+                if name == "on_disconnect" {
+                    if let Some(n) = tree.get_mut(owner) {
+                        n.on_disconnect = Some(value.clone());
+                    }
+                    continue;
+                }
                 if name == "anim" {
                     if let Some(cfg) = parse_spring_config(value, tree, scope, bindings) {
                         if let Some(n) = tree.get_mut(owner) {
@@ -559,12 +632,12 @@ fn populate_items(
                 let cond = eval_expr(condition, tree, scope, bindings).as_bool();
                 let branch_id = tree.add_node(
                     Some(owner),
-                    WidgetKind::IfBranch {
+                    WidgetKind::IfBranch(Box::new(crate::tree::IfBranchState {
                         condition: condition.clone(),
                         then_ast: then_body.clone(),
                         else_ast: else_body.clone(),
                         current_branch: Some(cond),
-                    },
+                    })),
                     LayoutStyle::default(),
                     VisualStyle::default(),
                     scope,
@@ -599,12 +672,12 @@ fn populate_items(
                 };
                 let rep_id = tree.add_node(
                     Some(owner),
-                    WidgetKind::EachRepeater {
+                    WidgetKind::EachRepeater(Box::new(crate::tree::EachRepeaterState {
                         binding: var_name.clone(),
                         iterable: iterable.clone(),
                         template: body.clone(),
                         last_items: list.clone(),
-                    },
+                    })),
                     LayoutStyle::default(),
                     VisualStyle::default(),
                     scope,
@@ -895,13 +968,9 @@ fn sync_single_node(
     let scope = node_ref.scope;
 
     // 1. `IfBranch`: rebuild subtree ONLY when boolean condition flips.
-    if let WidgetKind::IfBranch {
-        condition,
-        then_ast,
-        else_ast,
-        current_branch,
-    } = &node_ref.widget
-    {
+    if let WidgetKind::IfBranch(_bx) = &node_ref.widget {
+    let crate::tree::IfBranchState { condition, then_ast, else_ast, current_branch, .. } = _bx.as_ref();
+
         let cond = eval_expr(condition, tree, scope, bindings).as_bool();
         if *current_branch != Some(cond) {
             let chosen = if cond {
@@ -911,8 +980,8 @@ fn sync_single_node(
             };
             tree.clear_children(id);
             if let Some(n) = tree.get_mut(id) {
-                if let WidgetKind::IfBranch { current_branch, .. } = &mut n.widget {
-                    *current_branch = Some(cond);
+                if let WidgetKind::IfBranch(_s) = &mut n.widget {
+                    _s.current_branch = Some(cond);
                 }
             }
             populate_branch_children(&chosen, id, scope, tree, bindings, components, registry, 1);
@@ -934,13 +1003,9 @@ fn sync_single_node(
     }
 
     // 2. `EachRepeater`: keyed reconciliation by `item.id` when available, preserving node state & springs.
-    if let WidgetKind::EachRepeater {
-        binding,
-        iterable,
-        template,
-        last_items,
-    } = &node_ref.widget
-    {
+    if let WidgetKind::EachRepeater(_bx) = &node_ref.widget {
+    let crate::tree::EachRepeaterState { binding, iterable, template, last_items, .. } = _bx.as_ref();
+
         let new_list = match eval_expr(iterable, tree, scope, bindings) {
             UiValue::List(l) => l,
             _ => Vec::new(),
@@ -1016,8 +1081,8 @@ fn sync_single_node(
                 }
                 if let Some(n) = tree.get_mut(id) {
                     n.children = next_children;
-                    if let WidgetKind::EachRepeater { last_items, .. } = &mut n.widget {
-                        *last_items = new_list;
+                    if let WidgetKind::EachRepeater(_s) = &mut n.widget {
+                        _s.last_items = new_list;
                     }
                 }
                 for eid in updated_existing {
@@ -1044,8 +1109,8 @@ fn sync_single_node(
                     }
                 }
                 if let Some(n) = tree.get_mut(id) {
-                    if let WidgetKind::EachRepeater { last_items, .. } = &mut n.widget {
-                        *last_items = new_list;
+                    if let WidgetKind::EachRepeater(_s) = &mut n.widget {
+                        _s.last_items = new_list;
                     }
                 }
                 for cid in old_children {
@@ -1075,8 +1140,8 @@ fn sync_single_node(
                     );
                 }
                 if let Some(n) = tree.get_mut(id) {
-                    if let WidgetKind::EachRepeater { last_items, .. } = &mut n.widget {
-                        *last_items = new_list;
+                    if let WidgetKind::EachRepeater(_s) = &mut n.widget {
+                        _s.last_items = new_list;
                     }
                 }
                 report.layout_dirty = true;
@@ -1123,7 +1188,7 @@ fn sync_single_node(
                                 n.widget,
                                 WidgetKind::Text { .. }
                                     | WidgetKind::Badge { .. }
-                                    | WidgetKind::Button { .. }
+                                    | WidgetKind::Button(_)
                             );
                         apply_primary_arg(&mut n.widget, &val);
                         if affects_layout {
@@ -1138,7 +1203,7 @@ fn sync_single_node(
                     }
                     BindingTarget::HoverOverride(name) => {
                         if !(n.in_segmented
-                            && matches!(n.widget, WidgetKind::Button { .. })
+                            && matches!(n.widget, WidgetKind::Button(_))
                             && matches!(name.as_str(), "bg" | "border" | "border_color"))
                         {
                             apply_single_override(&mut n.style.hover, name, &val);
@@ -1288,11 +1353,12 @@ fn initial_widget(
                 Color::hexa(0x2E345434),
             ));
             style.press.scale = Some(0.96);
-            WidgetKind::Button {
+            WidgetKind::Button(Box::new(crate::tree::ButtonState {
                 label: String::new(),
                 icon: None,
+                trailing_icon: None,
                 loading: false,
-            }
+            }))
         }
         "icon_button" => {
             layout.w = Some(34.0);
@@ -1386,27 +1452,27 @@ fn initial_widget(
             style.bg = th_color(bindings, "theme.active", Color::hex(0x353A54));
             style.border_color = th_color(bindings, "theme.primary", Color::hex(0xB4BEFE));
             style.fg = th_color(bindings, "theme.text", Color::hex(0xE8ECFC));
-            WidgetKind::Slider {
+            WidgetKind::Slider(Box::new(crate::tree::SliderState {
                 label: None,
                 value: 0.0,
                 min: 0.0,
                 max: 1.0,
                 step: 0.01,
                 value_text: None,
-            }
+            }))
         }
         "progress" => {
             layout.h = Some(34.0);
             style.bg = th_color(bindings, "theme.active", Color::hex(0x353A54));
             style.border_color = th_color(bindings, "theme.primary", Color::hex(0xB4BEFE));
             style.fg = th_color(bindings, "theme.text", Color::hex(0xE8ECFC));
-            WidgetKind::Progress {
+            WidgetKind::Progress(Box::new(crate::tree::ProgressState {
                 label: None,
                 value: 0.0,
                 min: 0.0,
                 max: 100.0,
                 value_text: None,
-            }
+            }))
         }
         "ring_progress" => {
             layout.w = Some(18.0);
@@ -1427,15 +1493,14 @@ fn initial_widget(
             style.border_color = th_color(bindings, "theme.primary", Color::hex(0x6D7AF2));
             style.fg = th_color(bindings, "theme.text", Color::hex(0x1F2438));
             style.font_size = 13.0;
-            WidgetKind::TextInput {
+            WidgetKind::TextInput(Box::new(crate::tree::TextInputState {
                 value: String::new(),
                 placeholder: String::new(),
-                cursor: 0,
-                select_all: false,
+                edit: crate::text_edit::TextEditState::default(),
                 icon: None,
                 clearable: false,
                 error: false,
-            }
+            }))
         }
         "kbd" => {
             layout.h = Some(22.0);
@@ -1468,12 +1533,12 @@ fn initial_widget(
             style.active_style.border_color = Some(th_color(bindings, "theme.primary_border", Color::hexa(0x6D7AF26B)));
             style.active_style.color = Some(th_color(bindings, "theme.primary", Color::hex(0x6D7AF2)));
             style.press.scale = Some(0.96);
-            WidgetKind::Chip {
+            WidgetKind::Chip(Box::new(crate::tree::ChipState {
                 label: String::new(),
                 icon: None,
                 dot: false,
                 removable: false,
-            }
+            }))
         }
         "callout" | "alert" => {
             layout.pad_x = 16.0;
@@ -1482,13 +1547,13 @@ fn initial_widget(
             style.radius = CornerRadius::all(11.0);
             style.font_size = 13.0;
             style.fg = th_color(bindings, "theme.text", Color::hex(0x1F2438));
-            WidgetKind::Callout {
+            WidgetKind::Callout(Box::new(crate::tree::CalloutState {
                 title: String::new(),
                 description: None,
                 variant: "info".to_string(),
                 icon: None,
                 dismissible: false,
-            }
+            }))
         }
         "spinner" => {
             layout.h = Some(24.0);
@@ -1511,7 +1576,7 @@ fn initial_widget(
             style.border_color = th_color(bindings, "theme.primary", Color::hex(0x6D7AF2));
             style.fg = th_color(bindings, "theme.text", Color::hex(0x1F2438));
             style.font_size = 12.5;
-            WidgetKind::Stepper {
+            WidgetKind::Stepper(Box::new(crate::tree::StepperState {
                 label: None,
                 value: 0.0,
                 min: 0.0,
@@ -1519,7 +1584,7 @@ fn initial_widget(
                 step: 1.0,
                 suffix: None,
                 editing_text: None,
-            }
+            }))
         }
         "textarea" => {
             layout.h = Some(104.0);
@@ -1531,13 +1596,12 @@ fn initial_widget(
             style.fg = th_color(bindings, "theme.text", Color::hex(0x1F2438));
             style.font_size = 12.5;
             style.wrap = true;
-            WidgetKind::TextArea {
+            WidgetKind::TextArea(Box::new(crate::tree::TextAreaState {
                 value: String::new(),
                 placeholder: String::new(),
-                cursor: 0,
-                select_all: false,
+                edit: crate::text_edit::TextEditState::default(),
                 scroll_y: 0.0,
-            }
+            }))
         }
         "select" => {
             layout.h = Some(36.0);
@@ -1548,7 +1612,7 @@ fn initial_widget(
             style.fg = th_color(bindings, "theme.text", Color::hex(0x1F2438));
             style.font_size = 12.5;
             style.hover.bg = Some(th_color(bindings, "theme.hover", Color::hex(0xE8EAF8)));
-            WidgetKind::Select {
+            WidgetKind::Select(Box::new(crate::tree::SelectState {
                 value: String::new(),
                 placeholder: "Seçiniz...".to_string(),
                 options: Vec::new(),
@@ -1556,7 +1620,7 @@ fn initial_widget(
                 open: false,
                 query: String::new(),
                 highlighted: 0,
-            }
+            }))
         }
         "popover" => {
             layout.pad_x = 14.0;
@@ -1579,12 +1643,12 @@ fn initial_widget(
             style.border_width = 1.0;
             style.border_color = th_color(bindings, "theme.border_strong", Color::hexa(0x2B325240));
             style.fg = th_color(bindings, "theme.text", Color::hex(0x1F2438));
-            WidgetKind::ContextMenu {
+            WidgetKind::ContextMenu(Box::new(crate::tree::ContextMenuState {
                 open: false,
                 items: Vec::new(),
                 anchor_pos: None,
                 highlighted: 0,
-            }
+            }))
         }
         "drawer" => {
             layout.anchor = AnchorKind::Fill;
@@ -1596,12 +1660,12 @@ fn initial_widget(
             style.border_width = 1.0;
             style.border_color = th_color(bindings, "theme.border_strong", Color::hexa(0x2B325240));
             style.fg = th_color(bindings, "theme.text", Color::hex(0x1F2438));
-            WidgetKind::Drawer {
+            WidgetKind::Drawer(Box::new(crate::tree::DrawerState {
                 open: false,
                 side: "right".to_string(),
                 title: None,
                 panel_size: 360.0,
-            }
+            }))
         }
         "dialog" => {
             layout.anchor = AnchorKind::Fill;
@@ -1614,12 +1678,12 @@ fn initial_widget(
             style.border_width = 1.0;
             style.border_color = th_color(bindings, "theme.border_strong", Color::hexa(0x2B325240));
             style.fg = th_color(bindings, "theme.text", Color::hex(0x1F2438));
-            WidgetKind::Dialog {
+            WidgetKind::Dialog(Box::new(crate::tree::DialogState {
                 open: false,
                 title: None,
                 panel_w: 440.0,
                 panel_h: None,
-            }
+            }))
         }
         "split_pane" => {
             layout.grow = 1.0;
@@ -1630,14 +1694,287 @@ fn initial_widget(
                 min_second: 200.0,
             }
         }
+        "dock_space" => {
+            layout.grow = 1.0;
+            WidgetKind::DockSpace(Box::new(crate::dock::DockSpaceState::default()))
+        }
+        "range_slider" => {
+            layout.h = Some(44.0);
+            layout.pad_x = 10.0;
+            WidgetKind::RangeSlider(Box::new(crate::tree::RangeSliderState {
+                label: None,
+                min_val: 20.0,
+                max_val: 80.0,
+                min: 0.0,
+                max: 100.0,
+                step: 1.0,
+                value_text: None,
+            }))
+        }
+        "date_picker" => {
+            layout.h = Some(36.0);
+            style.radius = CornerRadius::all(9.0);
+            style.bg = th_color(bindings, "theme.card", Color::hex(0xFFFFFF));
+            style.border_color = th_color(bindings, "theme.border_strong", Color::hexa(0x2B325240));
+            WidgetKind::DatePicker(Box::new(crate::tree::DatePickerState {
+                value: String::new(),
+                min_date: None,
+                max_date: None,
+                format: "YYYY-MM-DD".to_string(),
+                placeholder: String::new(),
+                open: false,
+                view_year: 2026,
+                view_month: 12,
+            }))
+        }
+        "time_picker" => {
+            layout.h = Some(36.0);
+            style.radius = CornerRadius::all(9.0);
+            style.bg = th_color(bindings, "theme.card", Color::hex(0xFFFFFF));
+            style.border_color = th_color(bindings, "theme.border_strong", Color::hexa(0x2B325240));
+            WidgetKind::TimePicker(Box::new(crate::tree::TimePickerState {
+                value: "09:00".to_string(),
+                format: "HH:MM".to_string(),
+                placeholder: String::new(),
+                open: false,
+                hour: 9,
+                minute: 0,
+            }))
+        }
+        "multi_select" | "tag_input" | "combobox" => {
+            layout.h = Some(38.0);
+            style.radius = CornerRadius::all(9.0);
+            style.bg = th_color(bindings, "theme.card", Color::hex(0xFFFFFF));
+            style.border_color = th_color(bindings, "theme.border_strong", Color::hexa(0x2B325240));
+            WidgetKind::MultiSelect(Box::new(crate::tree::MultiSelectState {
+                options: Vec::new(),
+                selected: Vec::new(),
+                placeholder: String::new(),
+                searchable: true,
+                allow_custom: false,
+                open: false,
+                query: String::new(),
+                highlighted: 0,
+            }))
+        }
+        "color_wheel" => {
+            layout.h = Some(212.0);
+            let col = th_color(bindings, "theme.primary", Color::hex(0x6D7AF2));
+            let (h, s, v) = rgb_to_hsv(col);
+            WidgetKind::ColorWheel(Box::new(crate::tree::ColorWheelState {
+                color: col,
+                h,
+                s,
+                v,
+                a: col.a,
+            }))
+        }
+        "unit_input" | "expr_input" => {
+            layout.h = Some(34.0);
+            style.radius = CornerRadius::all(8.0);
+            style.bg = th_color(bindings, "theme.card", Color::hex(0xFFFFFF));
+            WidgetKind::UnitInput(Box::new(crate::tree::UnitInputState {
+                label: None,
+                value: 0.0,
+                unit: "px".to_string(),
+                min: None,
+                max: None,
+                step: 1.0,
+                editing_text: None,
+            }))
+        }
+        "hotkey_input" => {
+            layout.h = Some(36.0);
+            style.radius = CornerRadius::all(9.0);
+            style.bg = th_color(bindings, "theme.card", Color::hex(0xFFFFFF));
+            WidgetKind::HotkeyInput(Box::new(crate::tree::HotkeyInputState {
+                value: String::new(),
+                placeholder: String::new(),
+                recording: false,
+            }))
+        }
+        "search_filter_bar" => {
+            layout.h = Some(38.0);
+            style.radius = CornerRadius::all(10.0);
+            style.bg = th_color(bindings, "theme.card", Color::hex(0xFFFFFF));
+            WidgetKind::SearchFilterBar(Box::new(crate::tree::SearchFilterBarState {
+                query: String::new(),
+                filters: Vec::new(),
+                active_filters: Vec::new(),
+                count_text: None,
+                placeholder: String::new(),
+                edit: crate::text_edit::TextEditState::default(),
+            }))
+        }
+        "tooltip" | "hover_card" => {
+            WidgetKind::TooltipCard(Box::new(crate::tree::TooltipCardState {
+                title: String::new(),
+                description: None,
+                shortcut: None,
+                side: "bottom".to_string(),
+                delay: 0.35,
+                open: false,
+            }))
+        }
+        "alert_dialog" => {
+            WidgetKind::AlertDialog(Box::new(crate::tree::AlertDialogState {
+                title: "Onay".to_string(),
+                description: None,
+                tone: "primary".to_string(),
+                confirm_label: "Onayla".to_string(),
+                cancel_label: "İptal".to_string(),
+                open: false,
+            }))
+        }
+        "notification_stack" => {
+            WidgetKind::NotificationStack(Box::new(crate::tree::NotificationStackState {
+                items: Vec::new(),
+                max_visible: 4,
+                position: "bottom_right".to_string(),
+            }))
+        }
+        "split_dropdown_panel" => {
+            layout.h = Some(34.0);
+            WidgetKind::SplitDropdownPanel(Box::new(crate::tree::SplitDropdownPanelState {
+                label: "Eylem".to_string(),
+                icon: None,
+                open: false,
+                mode: "overlay".to_string(),
+                panel_w: 220.0,
+                max_h: 260.0,
+                items: Vec::new(),
+            }))
+        }
+        "drawer_panel" | "collapsible_panel" => {
+            layout.w = Some(260.0);
+            WidgetKind::DrawerPanel(Box::new(crate::tree::DrawerPanelState {
+                side: "left".to_string(),
+                size: 260.0,
+                min_size: 160.0,
+                max_size: 460.0,
+                collapsed: false,
+                title: None,
+                icon: None,
+            }))
+        }
+        "floating_panel" => {
+            WidgetKind::FloatingPanel(Box::new(crate::tree::FloatingPanelState {
+                title: "Panel".to_string(),
+                x: 320.0,
+                y: 120.0,
+                w: 280.0,
+                h: 190.0,
+                open: false,
+                minimized: false,
+            }))
+        }
+        "radial_menu" | "pie_menu" => {
+            WidgetKind::RadialMenu(Box::new(crate::tree::RadialMenuState {
+                open: false,
+                anchor_pos: None,
+                items: Vec::new(),
+                radius: 82.0,
+                highlighted: None,
+            }))
+        }
+        "drop_zone" => {
+            layout.h = Some(124.0);
+            WidgetKind::DropZone(Box::new(crate::tree::DropZoneState {
+                title: "Dosya bırak".to_string(),
+                subtitle: None,
+                icon: None,
+                accept: None,
+            }))
+        }
+        "path_bar" => {
+            layout.h = Some(36.0);
+            WidgetKind::PathBar(Box::new(crate::tree::PathBarState {
+                path: String::new(),
+                placeholder: "/".to_string(),
+                editing: false,
+                edit: crate::text_edit::TextEditState::default(),
+            }))
+        }
+        "pagination" => {
+            layout.h = Some(36.0);
+            WidgetKind::Pagination(Box::new(crate::tree::PaginationState {
+                page: 1,
+                total_pages: 5,
+            }))
+        }
+        "wizard_steps" => {
+            layout.h = Some(60.0);
+            WidgetKind::WizardSteps(Box::new(crate::tree::WizardStepsState {
+                steps: Vec::new(),
+                active_step: 0,
+            }))
+        }
+        "virtual_grid" => {
+            layout.grow = 1.0;
+            WidgetKind::VirtualGrid(Box::new(crate::tree::VirtualGridState {
+                items: Vec::new(),
+                item_w: 112.0,
+                item_h: 100.0,
+                gap: 8.0,
+                selected: Vec::new(),
+                scroll_y: 0.0,
+            }))
+        }
+        "curve_editor" => {
+            layout.h = Some(180.0);
+            WidgetKind::CurveEditor(Box::new(crate::tree::CurveEditorState {
+                points: vec![
+                    crate::tree::CurvePoint { x: 0.0, y: 0.0, in_dx: -0.1, in_dy: 0.0, out_dx: 0.25, out_dy: 0.0 },
+                    crate::tree::CurvePoint { x: 1.0, y: 1.0, in_dx: -0.25, in_dy: 0.0, out_dx: 0.1, out_dy: 0.0 },
+                ],
+                min_x: 0.0,
+                max_x: 1.0,
+                min_y: 0.0,
+                max_y: 1.0,
+                snap: 0.0,
+                grid: true,
+                selected_point: Some(0),
+            }))
+        }
+        "sparkline" | "mini_chart" => {
+            layout.h = Some(56.0);
+            WidgetKind::Sparkline(Box::new(crate::tree::SparklineState {
+                data: Vec::new(),
+                mode: "line".to_string(),
+                min: None,
+                max: None,
+                color: None,
+                fill: false,
+                grid: false,
+            }))
+        }
+        "node_graph" => {
+            layout.grow = 1.0;
+            WidgetKind::NodeGraph(Box::new(crate::tree::NodeGraphState {
+                nodes: Vec::new(),
+                edges: Vec::new(),
+                pan_x: 0.0,
+                pan_y: 0.0,
+                zoom: 1.0,
+                connecting_from: None,
+            }))
+        }
+        "history_list" => {
+            layout.h = Some(180.0);
+            WidgetKind::HistoryList(Box::new(crate::tree::HistoryListState {
+                items: Vec::new(),
+                active_index: 0,
+                scroll_y: 0.0,
+            }))
+        }
         "tree_view" => {
             layout.grow = 1.0;
             style.fg = th_color(bindings, "theme.text", Color::hex(0x1F2438));
-            WidgetKind::TreeView {
+            WidgetKind::TreeView(Box::new(crate::tree::TreeViewState {
                 selected: String::new(),
                 items: Vec::new(),
                 scroll_y: 0.0,
-            }
+            }))
         }
         "breadcrumb" => {
             layout.h = Some(30.0);
@@ -1647,48 +1984,48 @@ fn initial_widget(
         "table" => {
             layout.grow = 1.0;
             style.fg = th_color(bindings, "theme.text", Color::hex(0x1F2438));
-            WidgetKind::Table {
+            WidgetKind::Table(Box::new(crate::tree::TableState {
                 columns: Vec::new(),
                 rows: Vec::new(),
                 sort_by: None,
                 sort_asc: true,
                 multi_select: false,
                 scroll_y: 0.0,
-            }
+            }))
         }
         "tabs" => {
             layout.h = Some(40.0);
             style.fg = th_color(bindings, "theme.text", Color::hex(0x1F2438));
-            WidgetKind::Tabs {
+            WidgetKind::Tabs(Box::new(crate::tree::TabsState {
                 active_id: String::new(),
                 items: Vec::new(),
                 addable: false,
-            }
+            }))
         }
         "command_palette" => {
             layout.anchor = AnchorKind::Fill;
             layout.blocks_pointer = true;
-            WidgetKind::CommandPalette {
+            WidgetKind::CommandPalette(Box::new(crate::tree::CommandPaletteState {
                 open: false,
                 placeholder: "Komut veya dosya ara...".to_string(),
                 items: Vec::new(),
                 query: String::new(),
                 highlighted: 0,
-            }
+            }))
         }
         "code_view" => {
             layout.grow = 1.0;
             style.font_size = 12.2;
             style.font_kind = FontKind::Mono;
             style.fg = th_color(bindings, "theme.text", Color::hex(0x1F2438));
-            WidgetKind::CodeView {
+            WidgetKind::CodeView(Box::new(crate::tree::CodeViewState {
                 value: String::new(),
                 language: "rust".to_string(),
                 active_line: 0,
-                cursor: 0,
+                edit: crate::text_edit::TextEditState::default(),
                 editable: true,
                 scroll_y: 0.0,
-            }
+            }))
         }
         "status_bar" => {
             layout.h = Some(28.0);
@@ -1703,86 +2040,173 @@ fn initial_widget(
             layout.h = Some(228.0);
             let c = th_color(bindings, "theme.primary", Color::hex(0x6D7AF2));
             let (h, s, v) = rgb_to_hsv(c);
-            WidgetKind::ColorPicker {
+            WidgetKind::ColorPicker(Box::new(crate::tree::ColorPickerState {
                 color: c,
                 h,
                 s,
                 v,
                 a: c.a,
                 swatches: Vec::new(),
-            }
+            }))
         }
         "scrub" => {
             layout.h = Some(30.0);
-            WidgetKind::Scrub {
+            WidgetKind::Scrub(Box::new(crate::tree::ScrubState {
                 label: None,
                 value: 0.0,
                 min: -100000.0,
                 max: 100000.0,
                 step: 0.5,
                 suffix: None,
-            }
+            }))
         }
         "vec2" => {
             layout.h = Some(30.0);
-            WidgetKind::Vec2Input {
+            WidgetKind::Vec2Input(Box::new(crate::tree::Vec2InputState {
                 label: None,
                 values: [0.0, 0.0],
                 step: 0.25,
                 suffix: None,
-            }
+            }))
         }
         "vec3" => {
             layout.h = Some(30.0);
-            WidgetKind::Vec3Input {
+            WidgetKind::Vec3Input(Box::new(crate::tree::Vec3InputState {
                 label: None,
                 values: [0.0, 0.0, 0.0],
                 step: 0.25,
                 suffix: None,
-            }
+            }))
         }
         "layer_list" => {
             layout.grow = 1.0;
-            WidgetKind::LayerList {
+            WidgetKind::LayerList(Box::new(crate::tree::LayerListState {
                 selected: String::new(),
                 items: Vec::new(),
                 scroll_y: 0.0,
-            }
+            }))
         }
         "property_grid" => {
             layout.pad_x = 12.0;
             layout.pad_y = 10.0;
             layout.gap = 6.0;
-            WidgetKind::PropertyGrid {
+            WidgetKind::PropertyGrid(Box::new(crate::tree::PropertyGridState {
                 title: "Özellikler".to_string(),
                 icon: None,
                 expanded: true,
-            }
+            }))
         }
         "timeline" => {
             layout.h = Some(156.0);
-            WidgetKind::Timeline {
+            WidgetKind::Timeline(Box::new(crate::tree::TimelineState {
                 frame: 0.0,
                 duration: 120.0,
                 playing: false,
                 tracks: Vec::new(),
-            }
+            }))
         }
         "toolbar" => {
             layout.w = Some(46.0);
-            WidgetKind::Toolbar {
+            WidgetKind::Toolbar(Box::new(crate::tree::ToolbarState {
                 active_id: String::new(),
                 vertical: true,
                 items: Vec::new(),
-            }
+            }))
         }
         "console" | "log_view" => {
             layout.grow = 1.0;
-            WidgetKind::Console {
+            WidgetKind::Console(Box::new(crate::tree::ConsoleState {
                 items: Vec::new(),
                 filter: "all".to_string(),
                 scroll_y: 0.0,
-            }
+            }))
+        }
+        "boxed_list" => {
+            layout.gap = 0.0;
+            style.radius = CornerRadius::all(bindings.theme().radius.md);
+            WidgetKind::BoxedList { title: None }
+        }
+        "action_row" => {
+            WidgetKind::ActionRow(Box::new(crate::tree::ActionRowState {
+                title: String::new(),
+                subtitle: None,
+                icon: None,
+                trailing_text: None,
+                chevron: true,
+            }))
+        }
+        "switch_row" => {
+            WidgetKind::SwitchRow(Box::new(crate::tree::SwitchRowState {
+                title: String::new(),
+                subtitle: None,
+                icon: None,
+                checked: false,
+            }))
+        }
+        "empty_state" | "placeholder" => {
+            layout.h = Some(192.0);
+            WidgetKind::EmptyState(Box::new(crate::tree::EmptyStateData {
+                title: String::new(),
+                description: None,
+                icon: None,
+                action_label: None,
+            }))
+        }
+        "toast" | "snackbar" => {
+            layout.anchor = AnchorKind::Fill;
+            WidgetKind::Toast(Box::new(crate::tree::ToastState {
+                message: String::new(),
+                tone: "primary".to_string(),
+                action_label: None,
+                open: false,
+                progress: 1.0,
+            }))
+        }
+        "split_button" => {
+            layout.w = Some(138.0);
+            style.press.scale = Some(0.97);
+            WidgetKind::SplitButton(Box::new(crate::tree::SplitButtonState {
+                label: String::new(),
+                icon: None,
+            }))
+        }
+        "nav_rail" | "sidebar" => {
+            layout.w = Some(216.0);
+            style.material = MaterialKind::Glass;
+            WidgetKind::NavRail(Box::new(crate::tree::NavRailState {
+                active_id: String::new(),
+                items: Vec::new(),
+                collapsed: false,
+            }))
+        }
+        "accordion" => {
+            layout.pad_x = 14.0;
+            layout.pad_y = 10.0;
+            layout.gap = 8.0;
+            layout.clip = true;
+            layout.smooth_h = true;
+            WidgetKind::Accordion(Box::new(crate::tree::AccordionState {
+                title: String::new(),
+                subtitle: None,
+                icon: None,
+                expanded: false,
+            }))
+        }
+        "avatar" => {
+            layout.w = Some(34.0);
+            layout.h = Some(34.0);
+            WidgetKind::Avatar(Box::new(crate::tree::AvatarState {
+                initials: "?".to_string(),
+                color: None,
+                status: None,
+            }))
+        }
+        "menu_bar" => {
+            layout.h = Some(crate::widgets_kit::MENU_BAR_H);
+            WidgetKind::MenuBar(Box::new(crate::tree::MenuBarState {
+                items: Vec::new(),
+                active: None,
+            }))
         }
         _ => WidgetKind::Surface,
     }
@@ -1815,7 +2239,12 @@ fn refresh_theme_defaults(n: &mut UiNode, bindings: &Bindings) {
                 ));
             }
         }
-        WidgetKind::Button { .. } if !n.in_segmented => {
+        WidgetKind::Button(_) if n.in_segmented => {
+            if !n.has_explicit("color") {
+                n.style.fg = th_color(bindings, "theme.text", Color::hex(0xE8ECFC));
+            }
+        }
+        WidgetKind::Button(_) if !n.in_segmented => {
             if !n.has_explicit("bg") {
                 n.style.bg = th_color(bindings, "theme.card", Color::hex(0xFFFFFF));
             }
@@ -1880,7 +2309,7 @@ fn refresh_theme_defaults(n: &mut UiNode, bindings: &Bindings) {
                 n.style.fg = th_color(bindings, "theme.text_soft", Color::hex(0xA6ADC8));
             }
         }
-        WidgetKind::Slider { .. } | WidgetKind::Progress { .. } => {
+        WidgetKind::Slider(_) | WidgetKind::Progress(_) => {
             if !n.has_explicit("bg") {
                 n.style.bg = th_color(bindings, "theme.active", Color::hex(0x3B405A));
             }
@@ -1899,7 +2328,7 @@ fn refresh_theme_defaults(n: &mut UiNode, bindings: &Bindings) {
                 n.style.fg = th_color(bindings, "theme.primary", Color::hex(0xB4BEFE));
             }
         }
-        WidgetKind::TextInput { .. } => {
+        WidgetKind::TextInput(_) => {
             if !n.has_explicit("bg") {
                 n.style.bg = th_color(bindings, "theme.void", Color::hex(0x161720));
             }
@@ -1926,7 +2355,7 @@ fn refresh_theme_defaults(n: &mut UiNode, bindings: &Bindings) {
                 n.style.fg = th_color(bindings, "theme.text_soft", Color::hex(0x525A78));
             }
         }
-        WidgetKind::Chip { .. } => {
+        WidgetKind::Chip(_) => {
             if !n.has_explicit("bg") {
                 n.style.bg = th_color(bindings, "theme.surface", Color::hex(0xF6F6FC));
             }
@@ -1952,7 +2381,7 @@ fn refresh_theme_defaults(n: &mut UiNode, bindings: &Bindings) {
                 n.style.active_style.color = Some(th_color(bindings, "theme.primary", Color::hex(0x6D7AF2)));
             }
         }
-        WidgetKind::Callout { .. } => {
+        WidgetKind::Callout(_) => {
             if !n.has_explicit("color") {
                 n.style.fg = th_color(bindings, "theme.text", Color::hex(0x1F2438));
             }
@@ -1967,7 +2396,7 @@ fn refresh_theme_defaults(n: &mut UiNode, bindings: &Bindings) {
                 n.style.bg = th_color(bindings, "theme.hover", Color::hex(0xE8EAF8));
             }
         }
-        WidgetKind::Stepper { .. } | WidgetKind::TextArea { .. } => {
+        WidgetKind::Stepper(_) | WidgetKind::TextArea(_) => {
             if !n.has_explicit("bg") {
                 n.style.bg = th_color(bindings, "theme.void", Color::hex(0xEFEFF8));
             }
@@ -1978,7 +2407,7 @@ fn refresh_theme_defaults(n: &mut UiNode, bindings: &Bindings) {
                 n.style.fg = th_color(bindings, "theme.text", Color::hex(0x1F2438));
             }
         }
-        WidgetKind::Select { .. } => {
+        WidgetKind::Select(_) => {
             if !n.has_explicit("bg") {
                 n.style.bg = th_color(bindings, "theme.card", Color::hex(0xFFFFFF));
             }
@@ -1992,7 +2421,7 @@ fn refresh_theme_defaults(n: &mut UiNode, bindings: &Bindings) {
                 n.style.hover.bg = Some(th_color(bindings, "theme.hover", Color::hex(0xE8EAF8)));
             }
         }
-        WidgetKind::Popover { .. } | WidgetKind::ContextMenu { .. } => {
+        WidgetKind::Popover { .. } | WidgetKind::ContextMenu(_) => {
             if !n.has_explicit("bg") {
                 n.style.bg = th_color(bindings, "theme.card", Color::hex(0xFFFFFF));
             }
@@ -2003,7 +2432,7 @@ fn refresh_theme_defaults(n: &mut UiNode, bindings: &Bindings) {
                 n.style.fg = th_color(bindings, "theme.text", Color::hex(0x1F2438));
             }
         }
-        WidgetKind::Drawer { .. } | WidgetKind::Dialog { .. } => {
+        WidgetKind::Drawer(_) | WidgetKind::Dialog(_) => {
             if !n.has_explicit("bg") {
                 n.style.bg = th_color(bindings, "theme.panel", Color::hex(0xFFFFFF));
             }
@@ -2020,7 +2449,10 @@ fn refresh_theme_defaults(n: &mut UiNode, bindings: &Bindings) {
 
 fn apply_primary_arg(widget: &mut WidgetKind, v: &UiValue) {
     match widget {
-        WidgetKind::Button { label, .. } => *label = v.to_display_string(),
+        WidgetKind::Button(_bx) => {
+    let crate::tree::ButtonState { label, .. } = &mut **_bx;
+    *label = v.to_display_string()
+},
         WidgetKind::IconButton { icon } => *icon = v.to_display_string(),
         WidgetKind::Text { content } => *content = v.to_display_string(),
         WidgetKind::Badge { content, .. } => *content = v.to_display_string(),
@@ -2035,52 +2467,70 @@ fn apply_primary_arg(widget: &mut WidgetKind, v: &UiValue) {
         WidgetKind::Toggle { checked, .. } => *checked = v.as_bool(),
         WidgetKind::Checkbox { checked, .. } => *checked = v.as_bool(),
         WidgetKind::Radio { selected, .. } => *selected = v.as_bool(),
-        WidgetKind::Slider { value, .. } => *value = v.as_f32().unwrap_or(0.0),
-        WidgetKind::Progress { value, .. } => *value = v.as_f32().unwrap_or(0.0),
+        WidgetKind::Slider(_bx) => {
+    let crate::tree::SliderState { value, .. } = &mut **_bx;
+    *value = v.as_f32().unwrap_or(0.0)
+},
+        WidgetKind::Progress(_bx) => {
+    let crate::tree::ProgressState { value, .. } = &mut **_bx;
+    *value = v.as_f32().unwrap_or(0.0)
+},
         WidgetKind::RingProgress { value, .. } => *value = v.as_f32().unwrap_or(0.0),
-        WidgetKind::TextInput { value, cursor, .. } => {
+        WidgetKind::TextInput(_bx) => {
+            let crate::tree::TextInputState { value, edit, .. } = &mut **_bx;
             let next = v.to_display_string();
             if *value != next {
-                let char_len = next.chars().count();
                 *value = next;
-                *cursor = (*cursor).min(char_len);
+                edit.sync_external_value(value);
             }
         }
         WidgetKind::Kbd { keys } => *keys = v.to_display_string(),
-        WidgetKind::Chip { label, .. } => *label = v.to_display_string(),
-        WidgetKind::Callout { title, .. } => *title = v.to_display_string(),
+        WidgetKind::Chip(_bx) => {
+    let crate::tree::ChipState { label, .. } = &mut **_bx;
+    *label = v.to_display_string()
+},
+        WidgetKind::Callout(_bx) => {
+    let crate::tree::CalloutState { title, .. } = &mut **_bx;
+    *title = v.to_display_string()
+},
         WidgetKind::Spinner { label, .. } => {
             let s = v.to_display_string();
             *label = if s.is_empty() { None } else { Some(s) };
         }
-        WidgetKind::Stepper { value, .. } => *value = v.as_f32().unwrap_or(0.0),
-        WidgetKind::TextArea { value, cursor, .. } => {
+        WidgetKind::Stepper(_bx) => {
+    let crate::tree::StepperState { value, .. } = &mut **_bx;
+    *value = v.as_f32().unwrap_or(0.0)
+},
+        WidgetKind::TextArea(_bx) => {
+            let crate::tree::TextAreaState { value, edit, .. } = &mut **_bx;
             let next = v.to_display_string();
             if *value != next {
-                let char_len = next.chars().count();
                 *value = next;
-                *cursor = (*cursor).min(char_len);
+                edit.sync_external_value(value);
             }
         }
-        WidgetKind::Select { value, .. } => *value = v.to_display_string(),
-        WidgetKind::TreeView { selected, .. } => *selected = v.to_display_string(),
-        WidgetKind::Tabs { active_id, .. } => *active_id = v.to_display_string(),
-        WidgetKind::CodeView { value, cursor, .. } => {
+        WidgetKind::Select(_bx) => {
+    let crate::tree::SelectState { value, .. } = &mut **_bx;
+    *value = v.to_display_string()
+},
+        WidgetKind::TreeView(_bx) => {
+    let crate::tree::TreeViewState { selected, .. } = &mut **_bx;
+    *selected = v.to_display_string()
+},
+        WidgetKind::Tabs(_bx) => {
+    let crate::tree::TabsState { active_id, .. } = &mut **_bx;
+    *active_id = v.to_display_string()
+},
+        WidgetKind::CodeView(_bx) => {
+            let crate::tree::CodeViewState { value, edit, .. } = &mut **_bx;
             let next = v.to_display_string();
             if *value != next {
-                let len = next.chars().count();
                 *value = next;
-                *cursor = (*cursor).min(len);
+                edit.sync_external_value(value);
             }
         }
-        WidgetKind::ColorPicker {
-            color,
-            h,
-            s,
-            v: val,
-            a,
-            ..
-        } => {
+        WidgetKind::ColorPicker(_bx) => {
+    let crate::tree::ColorPickerState { color, h, s, v: val, a, .. } = &mut **_bx;
             if let Some(c) = v.as_color() {
                 if *color != c {
                     let (nh, ns, nv) = rgb_to_hsv(c);
@@ -2092,8 +2542,12 @@ fn apply_primary_arg(widget: &mut WidgetKind, v: &UiValue) {
                 }
             }
         }
-        WidgetKind::Scrub { value, .. } => *value = v.as_f32().unwrap_or(0.0),
-        WidgetKind::Vec2Input { values, .. } => {
+        WidgetKind::Scrub(_bx) => {
+    let crate::tree::ScrubState { value, .. } = &mut **_bx;
+    *value = v.as_f32().unwrap_or(0.0)
+},
+        WidgetKind::Vec2Input(_bx) => {
+    let crate::tree::Vec2InputState { values, .. } = &mut **_bx;
             if let UiValue::Tuple(t) = v {
                 if let Some(x) = t.first().and_then(UiValue::as_f32) {
                     values[0] = x;
@@ -2103,7 +2557,8 @@ fn apply_primary_arg(widget: &mut WidgetKind, v: &UiValue) {
                 }
             }
         }
-        WidgetKind::Vec3Input { values, .. } => {
+        WidgetKind::Vec3Input(_bx) => {
+    let crate::tree::Vec3InputState { values, .. } = &mut **_bx;
             if let UiValue::Tuple(t) = v {
                 if let Some(x) = t.first().and_then(UiValue::as_f32) {
                     values[0] = x;
@@ -2116,14 +2571,112 @@ fn apply_primary_arg(widget: &mut WidgetKind, v: &UiValue) {
                 }
             }
         }
-        WidgetKind::LayerList { selected, .. } => *selected = v.to_display_string(),
-        WidgetKind::PropertyGrid { title, .. } => *title = v.to_display_string(),
-        WidgetKind::Timeline { frame, .. } => *frame = v.as_f32().unwrap_or(0.0),
-        WidgetKind::Toolbar { active_id, .. } => *active_id = v.to_display_string(),
-        WidgetKind::Drawer { title, .. } | WidgetKind::Dialog { title, .. } => {
+        WidgetKind::LayerList(_bx) => {
+    let crate::tree::LayerListState { selected, .. } = &mut **_bx;
+    *selected = v.to_display_string()
+},
+        WidgetKind::PropertyGrid(_bx) => {
+    let crate::tree::PropertyGridState { title, .. } = &mut **_bx;
+    *title = v.to_display_string()
+},
+        WidgetKind::Timeline(s) => s.frame = v.as_f32().unwrap_or(0.0),
+        WidgetKind::Toolbar(s) => s.active_id = v.to_display_string(),
+        WidgetKind::Drawer(s) => {
+            let txt = v.to_display_string();
+            s.title = if txt.is_empty() { None } else { Some(txt) };
+        }
+        WidgetKind::Dialog(s) => {
+            let txt = v.to_display_string();
+            s.title = if txt.is_empty() { None } else { Some(txt) };
+        }
+        WidgetKind::BoxedList { title } => {
             let s = v.to_display_string();
             *title = if s.is_empty() { None } else { Some(s) };
         }
+        WidgetKind::ActionRow(s) => s.title = v.to_display_string(),
+        WidgetKind::SwitchRow(s) => s.title = v.to_display_string(),
+        WidgetKind::EmptyState(s) => s.title = v.to_display_string(),
+        WidgetKind::Accordion(s) => s.title = v.to_display_string(),
+        WidgetKind::Toast(s) => s.message = v.to_display_string(),
+        WidgetKind::SplitButton(s) => s.label = v.to_display_string(),
+        WidgetKind::NavRail(s) => s.active_id = v.to_display_string(),
+        WidgetKind::RangeSlider(s) => {
+            if let Some((a, b)) = v.as_tuple2() {
+                s.min_val = a;
+                s.max_val = b;
+            }
+        }
+        WidgetKind::DatePicker(s) => {
+            let txt = v.to_display_string();
+            if let Some((y, m, _)) = crate::widgets_form::parse_ymd(&txt) {
+                s.view_year = y;
+                s.view_month = m;
+            }
+            s.value = txt;
+        }
+        WidgetKind::TimePicker(s) => {
+            let txt = v.to_display_string();
+            if let Some((h, m)) = crate::widgets_form::parse_hm(&txt) {
+                s.hour = h;
+                s.minute = m;
+            }
+            s.value = txt;
+        }
+        WidgetKind::ColorWheel(s) => {
+            if let Some(c) = v.as_color() {
+                let (h, sat, val) = rgb_to_hsv(c);
+                s.color = c;
+                s.h = h;
+                s.s = sat;
+                s.v = val;
+                s.a = c.a;
+            }
+        }
+        WidgetKind::UnitInput(s) => {
+            s.value = v.as_f32().unwrap_or(0.0);
+        }
+        WidgetKind::HotkeyInput(s) => {
+            s.value = v.to_display_string();
+        }
+        WidgetKind::SearchFilterBar(s) => {
+            let next = v.to_display_string();
+            if s.query != next {
+                s.query = next;
+                s.edit.sync_external_value(&s.query);
+            }
+        }
+        WidgetKind::MultiSelect(s) => {
+            if let UiValue::Tuple(items) = v {
+                s.selected = items.iter().map(UiValue::to_display_string).collect();
+            } else if let UiValue::List(list) = v {
+                s.selected = list
+                    .iter()
+                    .filter_map(|m| m.get("value").or_else(|| m.get("label")).map(UiValue::to_display_string))
+                    .collect();
+            }
+        }
+        WidgetKind::TooltipCard(s) => s.title = v.to_display_string(),
+        WidgetKind::AlertDialog(s) => s.title = v.to_display_string(),
+        WidgetKind::SplitDropdownPanel(s) => s.label = v.to_display_string(),
+        WidgetKind::DrawerPanel(s) => {
+            let txt = v.to_display_string();
+            s.title = if txt.is_empty() { None } else { Some(txt) };
+        }
+        WidgetKind::FloatingPanel(s) => s.title = v.to_display_string(),
+        WidgetKind::DropZone(s) => s.title = v.to_display_string(),
+        WidgetKind::PathBar(s) => {
+            let next = v.to_display_string();
+            if s.path != next {
+                s.path = next;
+                s.edit.sync_external_value(&s.path);
+            }
+        }
+        WidgetKind::Pagination(s) => s.page = v.as_f32().unwrap_or(1.0).max(1.0) as usize,
+        WidgetKind::WizardSteps(s) => s.active_step = v.as_f32().unwrap_or(0.0).max(0.0) as usize,
+        WidgetKind::Avatar(_bx) => {
+    let crate::tree::AvatarState { initials, .. } = &mut **_bx;
+    *initials = v.to_display_string()
+},
         WidgetKind::Custom { widget, .. } => widget.set_primary_arg(v),
         _ => {}
     }
@@ -2231,6 +2784,11 @@ fn apply_property(n: &mut UiNode, name: &str, v: &UiValue) {
             }
         }
         "radius" => {
+            if let WidgetKind::RadialMenu(s) = &mut n.widget {
+                if let Some(r) = v.as_f32() {
+                    s.radius = r.max(48.0);
+                }
+            }
             if let Some(r) = v.as_corner_radius() {
                 n.style.radius = r;
             }
@@ -2242,27 +2800,48 @@ fn apply_property(n: &mut UiNode, name: &str, v: &UiValue) {
             let s = v.to_display_string();
             let opt = if s.is_empty() { None } else { Some(s) };
             match &mut n.widget {
-                WidgetKind::Button { icon, .. }
-                | WidgetKind::TextInput { icon, .. }
-                | WidgetKind::Chip { icon, .. }
-                | WidgetKind::Callout { icon, .. }
-                | WidgetKind::PropertyGrid { icon, .. } => *icon = opt,
+                WidgetKind::Button(s) => s.icon = opt,
+                WidgetKind::TextInput(s) => s.icon = opt,
+                WidgetKind::Chip(s) => s.icon = opt,
+                WidgetKind::Callout(s) => s.icon = opt,
+                WidgetKind::PropertyGrid(s) => s.icon = opt,
+                WidgetKind::ActionRow(s) => s.icon = opt,
+                WidgetKind::SwitchRow(s) => s.icon = opt,
+                WidgetKind::EmptyState(s) => s.icon = opt,
+                WidgetKind::SplitButton(s) => s.icon = opt,
+                WidgetKind::SplitDropdownPanel(s) => s.icon = opt,
+                WidgetKind::DropZone(s) => s.icon = opt,
+                WidgetKind::Accordion(s) => s.icon = opt,
                 _ => {}
             }
         }
+        "trailing_icon" => {
+            let s = v.to_display_string();
+            let opt = if s.is_empty() { None } else { Some(s) };
+            if let WidgetKind::Button(_bx) = &mut n.widget {
+    let crate::tree::ButtonState { trailing_icon, .. } = _bx.as_mut();
+
+                *trailing_icon = opt;
+            }
+        }
         "loading" => {
-            if let WidgetKind::Button { loading, .. } = &mut n.widget {
+            if let WidgetKind::Button(_bx) = &mut n.widget {
+    let crate::tree::ButtonState { loading, .. } = _bx.as_mut();
+
                 *loading = v.as_bool();
             }
         }
         "dot" => {
             match &mut n.widget {
-                WidgetKind::Badge { dot, .. } | WidgetKind::Chip { dot, .. } => *dot = v.as_bool(),
+                WidgetKind::Badge { dot, .. } => *dot = v.as_bool(),
+                WidgetKind::Chip(s) => s.dot = v.as_bool(),
                 _ => {}
             }
         }
         "removable" => {
-            if let WidgetKind::Chip { removable, .. } = &mut n.widget {
+            if let WidgetKind::Chip(_bx) = &mut n.widget {
+    let crate::tree::ChipState { removable, .. } = _bx.as_mut();
+
                 *removable = v.as_bool();
             }
         }
@@ -2270,18 +2849,158 @@ fn apply_property(n: &mut UiNode, name: &str, v: &UiValue) {
             n.style.active = v.as_bool();
         }
         "variant" => {
-            if let WidgetKind::Callout { variant, .. } = &mut n.widget {
-                *variant = v.to_display_string();
+            let s = v.to_display_string();
+            n.style.variant = s.clone();
+            if let WidgetKind::Callout(_bx) = &mut n.widget {
+    let crate::tree::CalloutState { variant, .. } = _bx.as_mut();
+
+                *variant = s;
+            }
+        }
+        "tone" => {
+            let s = v.to_display_string();
+            n.style.tone = s.clone();
+            match &mut n.widget {
+                WidgetKind::Toast(st) => st.tone = s,
+                WidgetKind::AlertDialog(st) => st.tone = s,
+                _ => {}
+            }
+        }
+        "control_size" => {
+            let s = v.to_display_string();
+            n.style.control_size = if s.is_empty() { None } else { Some(s) };
+        }
+        "material" => {
+            if let Some(m) = MaterialKind::from_name(&v.to_display_string()) {
+                n.style.material = m;
+            }
+        }
+        "elevation" => {
+            if let Some(e) = ElevationLevel::from_name(&v.to_display_string()) {
+                n.style.elevation = Some(e);
+                if !n.has_explicit("shadow") {
+                    n.style.shadow_blur = e.shadow_blur();
+                }
+            }
+        }
+        "density" => {
+            if let Some(d) = Density::from_name(&v.to_display_string()) {
+                n.style.density = Some(d);
+            }
+        }
+        "reveal_light" => n.style.reveal_light = v.as_bool(),
+        "morph_id" => {
+            let s = v.to_display_string();
+            n.style.morph_id = if s.is_empty() { None } else { Some(s) };
+        }
+        "theme" => {
+            let s = v.to_display_string();
+            n.style.theme_name = if s.is_empty() { None } else { Some(s) };
+        }
+        "pastel_filter" => n.style.pastel_filter = Some(v.as_bool()),
+        "reduced_motion" => n.style.reduced_motion = Some(v.as_bool()),
+        "subtitle" => {
+            let s = v.to_display_string();
+            let opt = if s.is_empty() { None } else { Some(s) };
+            match &mut n.widget {
+                WidgetKind::ActionRow(s) => s.subtitle = opt,
+                WidgetKind::SwitchRow(s) => s.subtitle = opt,
+                WidgetKind::Accordion(s) => s.subtitle = opt,
+                WidgetKind::DropZone(s) => s.subtitle = opt,
+                _ => {}
+            }
+        }
+        "trailing_text" => {
+            let s = v.to_display_string();
+            let opt = if s.is_empty() { None } else { Some(s) };
+            if let WidgetKind::ActionRow(_bx) = &mut n.widget {
+    let crate::tree::ActionRowState { trailing_text, .. } = _bx.as_mut();
+
+                *trailing_text = opt;
+            }
+        }
+        "chevron" => {
+            if let WidgetKind::ActionRow(_bx) = &mut n.widget {
+    let crate::tree::ActionRowState { chevron, .. } = _bx.as_mut();
+
+                *chevron = v.as_bool();
+            }
+        }
+        "checked" => {
+            let b = v.as_bool();
+            match &mut n.widget {
+                WidgetKind::SwitchRow(s) => s.checked = b,
+                WidgetKind::Toggle { checked, .. }
+                | WidgetKind::Checkbox { checked, .. } => *checked = b,
+                _ => {}
+            }
+        }
+        "action_label" => {
+            let s = v.to_display_string();
+            let opt = if s.is_empty() { None } else { Some(s) };
+            match &mut n.widget {
+                WidgetKind::EmptyState(s) => s.action_label = opt,
+                WidgetKind::Toast(s) => s.action_label = opt,
+                _ => {}
+            }
+        }
+        "progress" => {
+            if let WidgetKind::Toast(_bx) = &mut n.widget {
+    let crate::tree::ToastState { progress, .. } = _bx.as_mut();
+
+                *progress = v.as_f32().unwrap_or(1.0).clamp(0.0, 1.0);
+            }
+        }
+        "collapsed" => {
+            let is_col = v.as_bool();
+            let has_explicit_w = n.has_explicit("w");
+            match &mut n.widget {
+                WidgetKind::NavRail(s) => {
+                    s.collapsed = is_col;
+                    if !has_explicit_w {
+                        n.layout.w = Some(if is_col { 56.0 } else { 216.0 });
+                    }
+                }
+                WidgetKind::DrawerPanel(s) => {
+                    s.collapsed = is_col;
+                    if !has_explicit_w && s.side != "bottom" {
+                        n.layout.w = Some(if is_col { 40.0 } else { s.size });
+                    }
+                }
+                _ => {}
+            }
+        }
+        "initials" => {
+            if let WidgetKind::Avatar(_bx) = &mut n.widget {
+    let crate::tree::AvatarState { initials, .. } = _bx.as_mut();
+
+                *initials = v.to_display_string();
+            }
+        }
+        "status" => {
+            let s = v.to_display_string();
+            let opt = if s.is_empty() { None } else { Some(s) };
+            if let WidgetKind::Avatar(_bx) = &mut n.widget {
+    let crate::tree::AvatarState { status, .. } = _bx.as_mut();
+
+                *status = opt;
             }
         }
         "description" | "desc" => {
-            if let WidgetKind::Callout { description, .. } = &mut n.widget {
-                let s = v.to_display_string();
-                *description = if s.is_empty() { None } else { Some(s) };
+            let s = v.to_display_string();
+            let opt = if s.is_empty() { None } else { Some(s) };
+            match &mut n.widget {
+                WidgetKind::Callout(s) => s.description = opt,
+                WidgetKind::EmptyState(s) => s.description = opt,
+                WidgetKind::AlertDialog(s) => s.description = opt,
+                WidgetKind::TooltipCard(s) => s.description = opt,
+                _ => {}
             }
         }
         "dismissible" => {
-            if let WidgetKind::Callout { dismissible, .. } = &mut n.widget {
+            if let WidgetKind::Callout(_bx) = &mut n.widget {
+    let crate::tree::CalloutState { dismissible, .. } = _bx.as_mut();
+
                 *dismissible = v.as_bool();
             }
         }
@@ -2289,20 +3008,41 @@ fn apply_property(n: &mut UiNode, name: &str, v: &UiValue) {
             let s = v.to_display_string();
             let opt = if s.is_empty() { None } else { Some(s) };
             match &mut n.widget {
-                WidgetKind::Stepper { suffix, .. }
-                | WidgetKind::Scrub { suffix, .. }
-                | WidgetKind::Vec2Input { suffix, .. }
-                | WidgetKind::Vec3Input { suffix, .. } => *suffix = opt,
+                WidgetKind::Stepper(s) => s.suffix = opt,
+                WidgetKind::Scrub(s) => s.suffix = opt,
+                WidgetKind::Vec2Input(s) => s.suffix = opt,
+                WidgetKind::Vec3Input(s) => s.suffix = opt,
                 _ => {}
             }
         }
         "searchable" => {
-            if let WidgetKind::Select { searchable, .. } = &mut n.widget {
-                *searchable = v.as_bool();
+            match &mut n.widget {
+                WidgetKind::Select(s) => s.searchable = v.as_bool(),
+                WidgetKind::MultiSelect(s) => s.searchable = v.as_bool(),
+                _ => {}
             }
         }
         "options" => {
-            if let (WidgetKind::Select { options, .. }, UiValue::List(list)) = (&mut n.widget, v) {
+            if let (WidgetKind::MultiSelect(_ms), UiValue::List(list)) = (&mut n.widget, v) {
+                _ms.options = list
+                    .iter()
+                    .map(|m| {
+                        let label = m
+                            .get("label")
+                            .or_else(|| m.get("title"))
+                            .map(UiValue::to_display_string)
+                            .unwrap_or_default();
+                        let value = m
+                            .get("value")
+                            .map(UiValue::to_display_string)
+                            .unwrap_or_else(|| label.clone());
+                        let icon = m.get("icon").map(UiValue::to_display_string).filter(|s| !s.is_empty());
+                        let description = m.get("description").map(UiValue::to_display_string).filter(|s| !s.is_empty());
+                        SelectOption { label, value, icon, description }
+                    })
+                    .collect();
+            } else if let (WidgetKind::Select(_s), UiValue::List(list)) = (&mut n.widget, v) {
+                let options = &mut _s.options;
                 *options = list
                     .iter()
                     .map(|m| {
@@ -2337,7 +3077,8 @@ fn apply_property(n: &mut UiNode, name: &str, v: &UiValue) {
         "items" => {
             if let UiValue::List(list) = v {
                 match &mut n.widget {
-                    WidgetKind::ContextMenu { items, .. } => {
+                    WidgetKind::ContextMenu(_bx) => {
+    let crate::tree::ContextMenuState { items, .. } = &mut **_bx;
                         *items = list
                             .iter()
                             .map(|m| {
@@ -2373,7 +3114,8 @@ fn apply_property(n: &mut UiNode, name: &str, v: &UiValue) {
                             })
                             .collect();
                     }
-                    WidgetKind::TreeView { items, .. } => {
+                    WidgetKind::TreeView(_bx) => {
+    let crate::tree::TreeViewState { items, .. } = &mut **_bx;
                         *items = list
                             .iter()
                             .map(|m| {
@@ -2434,7 +3176,93 @@ fn apply_property(n: &mut UiNode, name: &str, v: &UiValue) {
                             })
                             .collect();
                     }
-                    WidgetKind::Tabs { items, .. } => {
+                    WidgetKind::RadialMenu(s) => {
+                        s.items = list
+                            .iter()
+                            .map(|m| MenuItem {
+                                label: m.get("label").or_else(|| m.get("title")).map(UiValue::to_display_string).unwrap_or_default(),
+                                value: m.get("value").or_else(|| m.get("id")).map(UiValue::to_display_string).unwrap_or_default(),
+                                icon: m.get("icon").map(UiValue::to_display_string).filter(|x| !x.is_empty()),
+                                shortcut: m.get("shortcut").map(UiValue::to_display_string).filter(|x| !x.is_empty()),
+                                danger: m.get("danger").is_some_and(UiValue::as_bool),
+                                separator: m.get("separator").is_some_and(UiValue::as_bool),
+                                disabled: m.get("disabled").is_some_and(UiValue::as_bool),
+                            })
+                            .collect();
+                    }
+                    WidgetKind::SplitDropdownPanel(s) => {
+                        s.items = list
+                            .iter()
+                            .map(|m| MenuItem {
+                                label: m.get("label").or_else(|| m.get("title")).map(UiValue::to_display_string).unwrap_or_default(),
+                                value: m.get("value").or_else(|| m.get("id")).map(UiValue::to_display_string).unwrap_or_default(),
+                                icon: m.get("icon").map(UiValue::to_display_string).filter(|x| !x.is_empty()),
+                                shortcut: m.get("shortcut").map(UiValue::to_display_string).filter(|x| !x.is_empty()),
+                                danger: m.get("danger").is_some_and(UiValue::as_bool),
+                                separator: m.get("separator").is_some_and(UiValue::as_bool),
+                                disabled: m.get("disabled").is_some_and(UiValue::as_bool),
+                            })
+                            .collect();
+                    }
+                    WidgetKind::NotificationStack(s) => {
+                        s.items = list
+                            .iter()
+                            .enumerate()
+                            .map(|(i, m)| crate::tree::NotificationItem {
+                                id: m.get("id").map(UiValue::to_display_string).unwrap_or_else(|| i.to_string()),
+                                message: m.get("message").or_else(|| m.get("label")).map(UiValue::to_display_string).unwrap_or_default(),
+                                tone: m.get("tone").map(UiValue::to_display_string).unwrap_or_else(|| "info".to_string()),
+                                action_label: m.get("action_label").map(UiValue::to_display_string).filter(|x| !x.is_empty()),
+                                ttl: m.get("ttl").and_then(UiValue::as_f32).unwrap_or(0.0),
+                                elapsed: 0.0,
+                            })
+                            .collect();
+                    }
+                    WidgetKind::VirtualGrid(s) => {
+                        s.items = list
+                            .iter()
+                            .enumerate()
+                            .map(|(i, m)| crate::tree::GridItem {
+                                id: m.get("id").map(UiValue::to_display_string).unwrap_or_else(|| i.to_string()),
+                                label: m.get("label").or_else(|| m.get("title")).map(UiValue::to_display_string).unwrap_or_default(),
+                                subtitle: m.get("subtitle").map(UiValue::to_display_string).filter(|x| !x.is_empty()),
+                                color: m.get("color").and_then(UiValue::as_color),
+                                icon: m.get("icon").map(UiValue::to_display_string).filter(|x| !x.is_empty()),
+                                badge: m.get("badge").map(UiValue::to_display_string).filter(|x| !x.is_empty()),
+                            })
+                            .collect();
+                    }
+                    WidgetKind::HistoryList(s) => {
+                        s.items = list
+                            .iter()
+                            .map(|m| crate::tree::HistoryItem {
+                                label: m.get("label").or_else(|| m.get("title")).map(UiValue::to_display_string).unwrap_or_default(),
+                                icon: m.get("icon").map(UiValue::to_display_string).filter(|x| !x.is_empty()),
+                                time: m.get("time").map(UiValue::to_display_string).filter(|x| !x.is_empty()),
+                            })
+                            .collect();
+                    }
+                    WidgetKind::DockSpace(ds) => {
+                        let tabs: Vec<crate::dock::DockTab> = list
+                            .iter()
+                            .map(|m| {
+                                let title = m
+                                    .get("title")
+                                    .or_else(|| m.get("label"))
+                                    .map(UiValue::to_display_string)
+                                    .unwrap_or_default();
+                                let id = m
+                                    .get("id")
+                                    .map(UiValue::to_display_string)
+                                    .unwrap_or_else(|| title.clone());
+                                let closable = m.get("closable").map(UiValue::as_bool).unwrap_or(true);
+                                crate::dock::DockTab { id, title, closable }
+                            })
+                            .collect();
+                        **ds = crate::dock::DockSpaceState::new(tabs);
+                    }
+                    WidgetKind::Tabs(_bx) => {
+    let crate::tree::TabsState { items, .. } = &mut **_bx;
                         *items = list
                             .iter()
                             .map(|m| {
@@ -2466,7 +3294,8 @@ fn apply_property(n: &mut UiNode, name: &str, v: &UiValue) {
                             })
                             .collect();
                     }
-                    WidgetKind::CommandPalette { items, .. } => {
+                    WidgetKind::CommandPalette(_bx) => {
+    let crate::tree::CommandPaletteState { items, .. } = &mut **_bx;
                         *items = list
                             .iter()
                             .map(|m| {
@@ -2501,7 +3330,8 @@ fn apply_property(n: &mut UiNode, name: &str, v: &UiValue) {
                             })
                             .collect();
                     }
-                    WidgetKind::LayerList { items, .. } => {
+                    WidgetKind::LayerList(_bx) => {
+    let crate::tree::LayerListState { items, .. } = &mut **_bx;
                         *items = list
                             .iter()
                             .enumerate()
@@ -2539,7 +3369,8 @@ fn apply_property(n: &mut UiNode, name: &str, v: &UiValue) {
                             })
                             .collect();
                     }
-                    WidgetKind::Toolbar { items, .. } => {
+                    WidgetKind::Toolbar(_bx) => {
+    let crate::tree::ToolbarState { items, .. } = &mut **_bx;
                         *items = list
                             .iter()
                             .map(|m| {
@@ -2570,7 +3401,8 @@ fn apply_property(n: &mut UiNode, name: &str, v: &UiValue) {
                             })
                             .collect();
                     }
-                    WidgetKind::Console { items, .. } => {
+                    WidgetKind::Console(_bx) => {
+    let crate::tree::ConsoleState { items, .. } = &mut **_bx;
                         *items = list
                             .iter()
                             .map(|m| {
@@ -2599,12 +3431,57 @@ fn apply_property(n: &mut UiNode, name: &str, v: &UiValue) {
                             })
                             .collect();
                     }
+                    WidgetKind::NavRail(_bx) => {
+    let crate::tree::NavRailState { items, .. } = &mut **_bx;
+                        *items = list
+                            .iter()
+                            .map(|m| {
+                                let label = m
+                                    .get("label")
+                                    .or_else(|| m.get("title"))
+                                    .map(UiValue::to_display_string)
+                                    .unwrap_or_default();
+                                let id = m
+                                    .get("id")
+                                    .map(UiValue::to_display_string)
+                                    .unwrap_or_else(|| label.clone());
+                                let icon = m
+                                    .get("icon")
+                                    .map(UiValue::to_display_string)
+                                    .filter(|s| !s.is_empty());
+                                let badge = m
+                                    .get("badge")
+                                    .map(UiValue::to_display_string)
+                                    .filter(|s| !s.is_empty());
+                                NavItem {
+                                    id,
+                                    label,
+                                    icon,
+                                    badge,
+                                }
+                            })
+                            .collect();
+                    }
+                    WidgetKind::MenuBar(_bx) => {
+    let crate::tree::MenuBarState { items, .. } = &mut **_bx;
+                        *items = list
+                            .iter()
+                            .map(|m| {
+                                m.get("label")
+                                    .or_else(|| m.get("title"))
+                                    .map(UiValue::to_display_string)
+                                    .unwrap_or_default()
+                            })
+                            .filter(|s| !s.is_empty())
+                            .collect();
+                    }
                     _ => {}
                 }
             }
         }
         "tracks" => {
-            if let (WidgetKind::Timeline { tracks, .. }, UiValue::List(list)) = (&mut n.widget, v) {
+            if let (WidgetKind::Timeline(_s), UiValue::List(list)) = (&mut n.widget, v) {
+                let tracks = &mut _s.tracks;
                 *tracks = list
                     .iter()
                     .map(|m| {
@@ -2651,7 +3528,8 @@ fn apply_property(n: &mut UiNode, name: &str, v: &UiValue) {
             }
         }
         "swatches" => {
-            if let (WidgetKind::ColorPicker { swatches, .. }, UiValue::List(list)) = (&mut n.widget, v) {
+            if let (WidgetKind::ColorPicker(_s), UiValue::List(list)) = (&mut n.widget, v) {
+                let swatches = &mut _s.swatches;
                 *swatches = list
                     .iter()
                     .filter_map(|m| m.get("color").and_then(UiValue::as_color))
@@ -2659,33 +3537,49 @@ fn apply_property(n: &mut UiNode, name: &str, v: &UiValue) {
             }
         }
         "duration" => {
-            if let WidgetKind::Timeline { duration, .. } = &mut n.widget {
+            if let WidgetKind::Timeline(_bx) = &mut n.widget {
+    let crate::tree::TimelineState { duration, .. } = _bx.as_mut();
+
                 *duration = v.as_f32().unwrap_or(120.0).max(1.0);
             }
         }
         "playing" => {
-            if let WidgetKind::Timeline { playing, .. } = &mut n.widget {
+            if let WidgetKind::Timeline(_bx) = &mut n.widget {
+    let crate::tree::TimelineState { playing, .. } = _bx.as_mut();
+
                 *playing = v.as_bool();
             }
         }
         "expanded" => {
             let is_exp = v.as_bool();
-            if let WidgetKind::PropertyGrid { expanded, .. } = &mut n.widget {
-                *expanded = is_exp;
-            } else {
-                n.layout.smooth_expanded = Some(is_exp);
-                if n.layout.smooth_h && matches!(n.control_anim, ControlAnim::None) {
-                    n.control_anim = ControlAnim::smooth_height();
+            match &mut n.widget {
+                WidgetKind::PropertyGrid(_bx) => {
+    let crate::tree::PropertyGridState { expanded, .. } = &mut **_bx;
+    *expanded = is_exp
+},
+                WidgetKind::Accordion(_bx) => {
+    let crate::tree::AccordionState { expanded, .. } = &mut **_bx;
+                    *expanded = is_exp;
+                    n.layout.smooth_expanded = Some(is_exp);
+                }
+                _ => {
+                    n.layout.smooth_expanded = Some(is_exp);
+                    if n.layout.smooth_h && matches!(n.control_anim, ControlAnim::None) {
+                        n.control_anim = ControlAnim::smooth_height();
+                    }
                 }
             }
         }
         "filter" => {
-            if let WidgetKind::Console { filter, .. } = &mut n.widget {
+            if let WidgetKind::Console(_bx) = &mut n.widget {
+    let crate::tree::ConsoleState { filter, .. } = _bx.as_mut();
+
                 *filter = v.to_display_string();
             }
         }
         "columns" => {
-            if let (WidgetKind::Table { columns, .. }, UiValue::List(list)) = (&mut n.widget, v) {
+            if let (WidgetKind::Table(_s), UiValue::List(list)) = (&mut n.widget, v) {
+                let columns = &mut _s.columns;
                 *columns = list
                     .iter()
                     .map(|m| {
@@ -2713,7 +3607,8 @@ fn apply_property(n: &mut UiNode, name: &str, v: &UiValue) {
             }
         }
         "rows" => {
-            if let (WidgetKind::Table { rows, .. }, UiValue::List(list)) = (&mut n.widget, v) {
+            if let (WidgetKind::Table(_s), UiValue::List(list)) = (&mut n.widget, v) {
+                let rows = &mut _s.rows;
                 *rows = list
                     .iter()
                     .enumerate()
@@ -2747,7 +3642,10 @@ fn apply_property(n: &mut UiNode, name: &str, v: &UiValue) {
             let is_vert = matches!(v.as_str(), Some("vertical") | Some("v"));
             match &mut n.widget {
                 WidgetKind::SplitPane { vertical, .. } => *vertical = is_vert,
-                WidgetKind::Toolbar { vertical, .. } => *vertical = is_vert,
+                WidgetKind::Toolbar(_bx) => {
+    let crate::tree::ToolbarState { vertical, .. } = &mut **_bx;
+    *vertical = is_vert
+},
                 _ => {}
             }
         }
@@ -2767,60 +3665,78 @@ fn apply_property(n: &mut UiNode, name: &str, v: &UiValue) {
             }
         }
         "sort_by" => {
-            if let WidgetKind::Table { sort_by, .. } = &mut n.widget {
+            if let WidgetKind::Table(_bx) = &mut n.widget {
+    let crate::tree::TableState { sort_by, .. } = _bx.as_mut();
+
                 let s = v.to_display_string();
                 *sort_by = if s.is_empty() { None } else { Some(s) };
             }
         }
         "sort_asc" => {
-            if let WidgetKind::Table { sort_asc, .. } = &mut n.widget {
+            if let WidgetKind::Table(_bx) = &mut n.widget {
+    let crate::tree::TableState { sort_asc, .. } = _bx.as_mut();
+
                 *sort_asc = v.as_bool();
             }
         }
         "multi_select" => {
-            if let WidgetKind::Table { multi_select, .. } = &mut n.widget {
+            if let WidgetKind::Table(_bx) = &mut n.widget {
+    let crate::tree::TableState { multi_select, .. } = _bx.as_mut();
+
                 *multi_select = v.as_bool();
             }
         }
         "addable" => {
-            if let WidgetKind::Tabs { addable, .. } = &mut n.widget {
+            if let WidgetKind::Tabs(_bx) = &mut n.widget {
+    let crate::tree::TabsState { addable, .. } = _bx.as_mut();
+
                 *addable = v.as_bool();
             }
         }
         "language" | "lang" => {
-            if let WidgetKind::CodeView { language, .. } = &mut n.widget {
+            if let WidgetKind::CodeView(_bx) = &mut n.widget {
+    let crate::tree::CodeViewState { language, .. } = _bx.as_mut();
+
                 *language = v.to_display_string();
             }
         }
         "active_line" => {
-            if let WidgetKind::CodeView { active_line, .. } = &mut n.widget {
+            if let WidgetKind::CodeView(_bx) = &mut n.widget {
+    let crate::tree::CodeViewState { active_line, .. } = _bx.as_mut();
+
                 *active_line = v.as_f64().unwrap_or(0.0).max(0.0) as usize;
             }
         }
         "editable" => {
-            if let WidgetKind::CodeView { editable, .. } = &mut n.widget {
+            if let WidgetKind::CodeView(_bx) = &mut n.widget {
+    let crate::tree::CodeViewState { editable, .. } = _bx.as_mut();
+
                 *editable = v.as_bool();
             }
         }
         "open" => {
             let is_open = v.as_bool();
             match &mut n.widget {
-                WidgetKind::Select { open, .. }
-                | WidgetKind::Popover { open, .. }
-                | WidgetKind::ContextMenu { open, .. }
-                | WidgetKind::Drawer { open, .. }
-                | WidgetKind::Dialog { open, .. } => *open = is_open,
-                WidgetKind::CommandPalette {
-                    open,
-                    query,
-                    highlighted,
-                    ..
-                } => {
-                    if *open != is_open {
-                        *open = is_open;
+                WidgetKind::Select(s) => s.open = is_open,
+                WidgetKind::DatePicker(s) => s.open = is_open,
+                WidgetKind::TimePicker(s) => s.open = is_open,
+                WidgetKind::MultiSelect(s) => s.open = is_open,
+                WidgetKind::TooltipCard(s) => s.open = is_open,
+                WidgetKind::AlertDialog(s) => s.open = is_open,
+                WidgetKind::SplitDropdownPanel(s) => s.open = is_open,
+                WidgetKind::FloatingPanel(s) => s.open = is_open,
+                WidgetKind::RadialMenu(s) => s.open = is_open,
+                WidgetKind::Popover { open, .. } => *open = is_open,
+                WidgetKind::ContextMenu(s) => s.open = is_open,
+                WidgetKind::Drawer(s) => s.open = is_open,
+                WidgetKind::Dialog(s) => s.open = is_open,
+                WidgetKind::Toast(s) => s.open = is_open,
+                WidgetKind::CommandPalette(s) => {
+                    if s.open != is_open {
+                        s.open = is_open;
                         if is_open {
-                            query.clear();
-                            *highlighted = 0;
+                            s.query.clear();
+                            s.highlighted = 0;
                         }
                     }
                 }
@@ -2832,19 +3748,122 @@ fn apply_property(n: &mut UiNode, name: &str, v: &UiValue) {
                 *placement = v.to_display_string();
             }
         }
+        "confirm_label" => {
+            if let WidgetKind::AlertDialog(s) = &mut n.widget { s.confirm_label = v.to_display_string(); }
+        }
+        "cancel_label" => {
+            if let WidgetKind::AlertDialog(s) = &mut n.widget { s.cancel_label = v.to_display_string(); }
+        }
+        "max_visible" => {
+            if let WidgetKind::NotificationStack(s) = &mut n.widget { s.max_visible = v.as_f32().unwrap_or(4.0).max(1.0) as usize; }
+        }
+        "position" => {
+            if let WidgetKind::NotificationStack(s) = &mut n.widget { s.position = v.to_display_string(); }
+        }
+        "mode" => {
+            let m = v.to_display_string();
+            match &mut n.widget {
+                WidgetKind::SplitDropdownPanel(s) => s.mode = m,
+                WidgetKind::Sparkline(s) => s.mode = m,
+                _ => {}
+            }
+        }
+        "item_w" => {
+            if let WidgetKind::VirtualGrid(s) = &mut n.widget { s.item_w = v.as_f32().unwrap_or(112.0).max(24.0); }
+        }
+        "item_h" => {
+            if let WidgetKind::VirtualGrid(s) = &mut n.widget { s.item_h = v.as_f32().unwrap_or(100.0).max(24.0); }
+        }
+        "snap" => {
+            if let WidgetKind::CurveEditor(s) = &mut n.widget { s.snap = v.as_f32().unwrap_or(0.0).max(0.0); }
+        }
+        "grid" => {
+            let b = v.as_bool();
+            match &mut n.widget {
+                WidgetKind::CurveEditor(s) => s.grid = b,
+                WidgetKind::Sparkline(s) => s.grid = b,
+                _ => {}
+            }
+        }
+        "fill" => {
+            if let WidgetKind::Sparkline(s) = &mut n.widget { s.fill = v.as_bool(); }
+        }
+        "data" => {
+            if let WidgetKind::Sparkline(s) = &mut n.widget {
+                s.data = match v {
+                    UiValue::Tuple(items) => items.iter().filter_map(UiValue::as_f32).collect(),
+                    UiValue::List(list) => list.iter().filter_map(|m| m.get("value").and_then(UiValue::as_f32)).collect(),
+                    _ => Vec::new(),
+                };
+            }
+        }
+        "active_index" => {
+            if let WidgetKind::HistoryList(s) = &mut n.widget { s.active_index = v.as_f32().unwrap_or(0.0).max(0.0) as usize; }
+        }
+        "max_h" => {
+            if let WidgetKind::SplitDropdownPanel(s) = &mut n.widget { s.max_h = v.as_f32().unwrap_or(260.0); }
+        }
+        "min_size" => {
+            if let WidgetKind::DrawerPanel(s) = &mut n.widget { s.min_size = v.as_f32().unwrap_or(160.0); }
+        }
+        "max_size" => {
+            if let WidgetKind::DrawerPanel(s) = &mut n.widget { s.max_size = v.as_f32().unwrap_or(460.0); }
+        }
+        "x" => {
+            if let WidgetKind::FloatingPanel(s) = &mut n.widget { s.x = v.as_f32().unwrap_or(0.0); }
+        }
+        "y" => {
+            if let WidgetKind::FloatingPanel(s) = &mut n.widget { s.y = v.as_f32().unwrap_or(0.0); }
+        }
+        "minimized" => {
+            if let WidgetKind::FloatingPanel(s) = &mut n.widget { s.minimized = v.as_bool(); }
+        }
+        "delay" => {
+            if let WidgetKind::TooltipCard(s) = &mut n.widget { s.delay = v.as_f32().unwrap_or(0.35); }
+        }
+        "path" => {
+            if let WidgetKind::PathBar(s) = &mut n.widget {
+                s.path = v.to_display_string();
+                s.edit.sync_external_value(&s.path);
+            }
+        }
+        "page" => {
+            if let WidgetKind::Pagination(s) = &mut n.widget { s.page = v.as_f32().unwrap_or(1.0).max(1.0) as usize; }
+        }
+        "total_pages" => {
+            if let WidgetKind::Pagination(s) = &mut n.widget { s.total_pages = v.as_f32().unwrap_or(1.0).max(1.0) as usize; }
+        }
+        "steps" => {
+            if let WidgetKind::WizardSteps(s) = &mut n.widget { s.steps = extract_string_list(v); }
+        }
+        "active_step" => {
+            if let WidgetKind::WizardSteps(s) = &mut n.widget { s.active_step = v.as_f32().unwrap_or(0.0).max(0.0) as usize; }
+        }
+        "accept" => {
+            let txt = v.to_display_string();
+            n.drop_accept = if txt.is_empty() { None } else { Some(txt.clone()) };
+            if let WidgetKind::DropZone(s) = &mut n.widget {
+                s.accept = n.drop_accept.clone();
+            }
+        }
         "side" => {
-            if let WidgetKind::Drawer { side, .. } = &mut n.widget {
-                *side = v.to_display_string();
+            let txt = v.to_display_string();
+            match &mut n.widget {
+                WidgetKind::Drawer(s) => s.side = txt,
+                WidgetKind::DrawerPanel(s) => s.side = txt,
+                WidgetKind::TooltipCard(s) => s.side = txt,
+                _ => {}
             }
         }
         "title" => {
             let s = v.to_display_string();
             let opt = if s.is_empty() { None } else { Some(s) };
             match &mut n.widget {
-                WidgetKind::Drawer { title, .. } | WidgetKind::Dialog { title, .. } => *title = opt,
-                WidgetKind::Callout { title, .. } => {
+                WidgetKind::Drawer(s) => s.title = opt,
+                WidgetKind::Dialog(s) => s.title = opt,
+                WidgetKind::Callout(s) => {
                     if let Some(t) = opt {
-                        *title = t;
+                        s.title = t;
                     }
                 }
                 _ => {}
@@ -2853,40 +3872,65 @@ fn apply_property(n: &mut UiNode, name: &str, v: &UiValue) {
         "panel_w" | "panel_size" => {
             let sz = v.as_f32().unwrap_or(360.0);
             match &mut n.widget {
-                WidgetKind::Drawer { panel_size, .. } => *panel_size = sz,
-                WidgetKind::Dialog { panel_w, .. } => *panel_w = sz,
+                WidgetKind::Drawer(_bx) => {
+    let crate::tree::DrawerState { panel_size, .. } = &mut **_bx;
+    *panel_size = sz
+},
+                WidgetKind::Dialog(_bx) => {
+    let crate::tree::DialogState { panel_w, .. } = &mut **_bx;
+    *panel_w = sz
+},
                 WidgetKind::Popover { width, .. } => *width = sz,
                 _ => {}
             }
         }
         "panel_h" => {
-            if let WidgetKind::Dialog { panel_h, .. } = &mut n.widget {
+            if let WidgetKind::Dialog(_bx) = &mut n.widget {
+    let crate::tree::DialogState { panel_h, .. } = _bx.as_mut();
+
                 *panel_h = v.as_f32();
             }
         }
         "anchor_pos" => {
-            if let WidgetKind::ContextMenu { anchor_pos, .. } = &mut n.widget {
-                *anchor_pos = v
-                    .as_tuple2()
-                    .map(|(x, y)| tessera_core::Point::new(x, y));
+            let pt = v.as_tuple2().map(|(x, y)| tessera_core::Point::new(x, y));
+            match &mut n.widget {
+                WidgetKind::ContextMenu(st) => st.anchor_pos = pt,
+                WidgetKind::RadialMenu(st) => st.anchor_pos = pt,
+                _ => {}
             }
         }
         "clearable" => {
-            if let WidgetKind::TextInput { clearable, .. } = &mut n.widget {
+            if let WidgetKind::TextInput(_bx) = &mut n.widget {
+    let crate::tree::TextInputState { clearable, .. } = _bx.as_mut();
+
                 *clearable = v.as_bool();
             }
         }
         "error" => {
-            if let WidgetKind::TextInput { error, .. } = &mut n.widget {
+            if let WidgetKind::TextInput(_bx) = &mut n.widget {
+    let crate::tree::TextInputState { error, .. } = _bx.as_mut();
+
                 *error = v.as_bool();
             }
         }
         "color" => {
             if let Some(c) = v.as_color() {
                 n.style.fg = c;
+                if let WidgetKind::Avatar(_bx) = &mut n.widget {
+    let crate::tree::AvatarState { color, .. } = _bx.as_mut();
+
+                    *color = Some(c);
+                }
             }
         }
-        "size" => n.style.font_size = v.as_f32().unwrap_or(12.0),
+        "size" => {
+            if let Some(num) = v.as_f32() {
+                n.style.font_size = num;
+            } else {
+                let s = v.to_display_string();
+                n.style.control_size = Some(s);
+            }
+        }
         "weight" | "font" => {
             n.style.font_kind = match v.as_str() {
                 Some("bold") | Some("semibold") => FontKind::Bold,
@@ -2894,7 +3938,16 @@ fn apply_property(n: &mut UiNode, name: &str, v: &UiValue) {
                 _ => FontKind::Regular,
             };
         }
-        "active" => n.style.active = v.as_bool(),
+        "active" => {
+            if let WidgetKind::MenuBar(_bx) = &mut n.widget {
+    let crate::tree::MenuBarState { active, .. } = _bx.as_mut();
+
+                let s = v.to_display_string();
+                *active = if s.is_empty() { None } else { Some(s) };
+            } else {
+                n.style.active = v.as_bool();
+            }
+        }
         "enter" => {
             if let UiValue::String(mode) = v {
                 n.style.enter = true;
@@ -2906,21 +3959,106 @@ fn apply_property(n: &mut UiNode, name: &str, v: &UiValue) {
         }
         "motion" => n.style.motion = v.to_display_string(),
         "wrap" => n.style.wrap = v.as_bool(),
+        "min_val" => {
+            if let WidgetKind::RangeSlider(s) = &mut n.widget {
+                s.min_val = v.as_f32().unwrap_or(s.min);
+            }
+        }
+        "max_val" => {
+            if let WidgetKind::RangeSlider(s) = &mut n.widget {
+                s.max_val = v.as_f32().unwrap_or(s.max);
+            }
+        }
+        "min_date" => {
+            if let WidgetKind::DatePicker(s) = &mut n.widget {
+                let txt = v.to_display_string();
+                s.min_date = if txt.is_empty() { None } else { Some(txt) };
+            }
+        }
+        "max_date" => {
+            if let WidgetKind::DatePicker(s) = &mut n.widget {
+                let txt = v.to_display_string();
+                s.max_date = if txt.is_empty() { None } else { Some(txt) };
+            }
+        }
+        "format" => {
+            let txt = v.to_display_string();
+            match &mut n.widget {
+                WidgetKind::DatePicker(s) => s.format = txt,
+                WidgetKind::TimePicker(s) => s.format = txt,
+                _ => {}
+            }
+        }
+        "allow_custom" => {
+            if let WidgetKind::MultiSelect(s) = &mut n.widget {
+                s.allow_custom = v.as_bool();
+            }
+        }
+        "unit" => {
+            if let WidgetKind::UnitInput(s) = &mut n.widget {
+                s.unit = v.to_display_string();
+            }
+        }
+        "query" => {
+            let txt = v.to_display_string();
+            match &mut n.widget {
+                WidgetKind::SearchFilterBar(s) => {
+                    s.query = txt;
+                    s.edit.sync_external_value(&s.query);
+                }
+                WidgetKind::MultiSelect(s) => s.query = txt,
+                _ => {}
+            }
+        }
+        "count_text" => {
+            if let WidgetKind::SearchFilterBar(s) = &mut n.widget {
+                let txt = v.to_display_string();
+                s.count_text = if txt.is_empty() { None } else { Some(txt) };
+            }
+        }
+        "filters" => {
+            if let WidgetKind::SearchFilterBar(s) = &mut n.widget {
+                s.filters = extract_string_list(v);
+            }
+        }
+        "active_filters" => {
+            if let WidgetKind::SearchFilterBar(s) = &mut n.widget {
+                s.active_filters = extract_string_list(v);
+            }
+        }
+        "selected_items" => {
+            if let WidgetKind::MultiSelect(s) = &mut n.widget {
+                s.selected = extract_string_list(v);
+            }
+        }
+        "drop_accept" => {
+            let s = v.to_display_string();
+            n.drop_accept = if s.is_empty() { None } else { Some(s) };
+        }
         "tooltip" => {
             let s = v.to_display_string();
             n.style.tooltip = if s.is_empty() { None } else { Some(s) };
         }
         "shortcut" => {
             let s = v.to_display_string();
-            n.style.shortcut = if s.is_empty() { None } else { Some(s) };
+            let opt = if s.is_empty() { None } else { Some(s) };
+            n.style.shortcut = opt.clone();
+            if let WidgetKind::TooltipCard(st) = &mut n.widget {
+                st.shortcut = opt;
+            }
         }
         "placeholder" => {
             let s = v.to_display_string();
             match &mut n.widget {
-                WidgetKind::TextInput { placeholder, .. }
-                | WidgetKind::TextArea { placeholder, .. }
-                | WidgetKind::Select { placeholder, .. }
-                | WidgetKind::CommandPalette { placeholder, .. } => *placeholder = s,
+                WidgetKind::TextInput(st) => st.placeholder = s,
+                WidgetKind::TextArea(st) => st.placeholder = s,
+                WidgetKind::Select(st) => st.placeholder = s,
+                WidgetKind::DatePicker(st) => st.placeholder = s,
+                WidgetKind::TimePicker(st) => st.placeholder = s,
+                WidgetKind::MultiSelect(st) => st.placeholder = s,
+                WidgetKind::HotkeyInput(st) => st.placeholder = s,
+                WidgetKind::SearchFilterBar(st) => st.placeholder = s,
+                WidgetKind::CommandPalette(st) => st.placeholder = s,
                 _ => {}
             }
         }
@@ -2930,43 +4068,50 @@ fn apply_property(n: &mut UiNode, name: &str, v: &UiValue) {
                 WidgetKind::Toggle { label, .. }
                 | WidgetKind::Checkbox { label, .. }
                 | WidgetKind::Radio { label, .. }
-                | WidgetKind::Slider { label, .. }
-                | WidgetKind::Progress { label, .. }
-                | WidgetKind::Stepper { label, .. }
-                | WidgetKind::Spinner { label, .. }
-                | WidgetKind::Scrub { label, .. }
-                | WidgetKind::Vec2Input { label, .. }
-                | WidgetKind::Vec3Input { label, .. } => *label = s,
+                | WidgetKind::Spinner { label, .. } => *label = s,
+                WidgetKind::Slider(st) => st.label = s,
+                WidgetKind::RangeSlider(st) => st.label = s,
+                WidgetKind::UnitInput(st) => st.label = s,
+                WidgetKind::Progress(st) => st.label = s,
+                WidgetKind::Stepper(st) => st.label = s,
+                WidgetKind::Scrub(st) => st.label = s,
+                WidgetKind::Vec2Input(st) => st.label = s,
+                WidgetKind::Vec3Input(st) => st.label = s,
                 _ => {}
             }
         }
         "value_text" => {
             let s = Some(v.to_display_string());
             match &mut n.widget {
-                WidgetKind::Slider { value_text, .. }
-                | WidgetKind::Progress { value_text, .. } => *value_text = s,
+                WidgetKind::Slider(st) => st.value_text = s,
+                WidgetKind::RangeSlider(st) => st.value_text = s,
+                WidgetKind::Progress(st) => st.value_text = s,
                 _ => {}
             }
         }
         "min" => {
             let m = v.as_f32().unwrap_or(0.0);
             match &mut n.widget {
-                WidgetKind::Slider { min, .. }
-                | WidgetKind::Progress { min, .. }
-                | WidgetKind::RingProgress { min, .. }
-                | WidgetKind::Stepper { min, .. }
-                | WidgetKind::Scrub { min, .. } => *min = m,
+                WidgetKind::RingProgress { min, .. } => *min = m,
+                WidgetKind::Slider(st) => st.min = m,
+                WidgetKind::RangeSlider(st) => st.min = m,
+                WidgetKind::UnitInput(st) => st.min = Some(m),
+                WidgetKind::Progress(st) => st.min = m,
+                WidgetKind::Stepper(st) => st.min = m,
+                WidgetKind::Scrub(st) => st.min = m,
                 _ => {}
             }
         }
         "max" => {
             let m = v.as_f32().unwrap_or(1.0);
             match &mut n.widget {
-                WidgetKind::Slider { max, .. }
-                | WidgetKind::Progress { max, .. }
-                | WidgetKind::RingProgress { max, .. }
-                | WidgetKind::Stepper { max, .. }
-                | WidgetKind::Scrub { max, .. } => *max = m,
+                WidgetKind::RingProgress { max, .. } => *max = m,
+                WidgetKind::Slider(st) => st.max = m,
+                WidgetKind::RangeSlider(st) => st.max = m,
+                WidgetKind::UnitInput(st) => st.max = Some(m),
+                WidgetKind::Progress(st) => st.max = m,
+                WidgetKind::Stepper(st) => st.max = m,
+                WidgetKind::Scrub(st) => st.max = m,
                 _ => {}
             }
         }
@@ -2981,11 +4126,13 @@ fn apply_property(n: &mut UiNode, name: &str, v: &UiValue) {
         "step" => {
             let st = v.as_f32().unwrap_or(0.01);
             match &mut n.widget {
-                WidgetKind::Slider { step, .. }
-                | WidgetKind::Stepper { step, .. }
-                | WidgetKind::Scrub { step, .. }
-                | WidgetKind::Vec2Input { step, .. }
-                | WidgetKind::Vec3Input { step, .. } => *step = st,
+                WidgetKind::Slider(s) => s.step = st,
+                WidgetKind::RangeSlider(s) => s.step = st,
+                WidgetKind::UnitInput(s) => s.step = st,
+                WidgetKind::Stepper(s) => s.step = st,
+                WidgetKind::Scrub(s) => s.step = st,
+                WidgetKind::Vec2Input(s) => s.step = st,
+                WidgetKind::Vec3Input(s) => s.step = st,
                 _ => {}
             }
         }
@@ -3035,6 +4182,29 @@ fn apply_shader_param(params: &mut [[f32; 4]; 4], name: &str, v: &UiValue) {
             }
         }
         _ => {}
+    }
+}
+
+fn extract_string_list(v: &UiValue) -> Vec<String> {
+    match v {
+        UiValue::List(list) => list
+            .iter()
+            .filter_map(|m| {
+                m.get("value")
+                    .or_else(|| m.get("label"))
+                    .or_else(|| m.get("title"))
+                    .or_else(|| m.get("id"))
+                    .map(UiValue::to_display_string)
+            })
+            .collect(),
+        UiValue::Tuple(items) => items.iter().map(UiValue::to_display_string).collect(),
+        UiValue::String(s) => s
+            .split(',')
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_string)
+            .collect(),
+        _ => Vec::new(),
     }
 }
 

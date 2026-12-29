@@ -125,6 +125,15 @@ pub enum ControlAnim {
         value: Spring,
         init: bool,
     },
+    RangeScalar {
+        min_val: Spring,
+        max_val: Spring,
+        init: bool,
+    },
+    PanelSize {
+        size: Spring,
+        init: bool,
+    },
     Bool {
         toggle: Spring,
         pulse: Spring,
@@ -134,6 +143,12 @@ pub enum ControlAnim {
     Segmented {
         tab_left: Spring,
         tab_right: Spring,
+        init: bool,
+    },
+    NavRail {
+        tab_left: Spring,
+        tab_right: Spring,
+        width: Spring,
         init: bool,
     },
     Scroll {
@@ -161,6 +176,21 @@ impl ControlAnim {
         }
     }
 
+    pub fn range_scalar() -> Self {
+        Self::RangeScalar {
+            min_val: Spring::new(0.25, SpringConfig::new(340.0, 26.0, 1.0)),
+            max_val: Spring::new(0.75, SpringConfig::new(340.0, 26.0, 1.0)),
+            init: false,
+        }
+    }
+
+    pub fn panel_size(initial: f32) -> Self {
+        Self::PanelSize {
+            size: Spring::new(initial, SpringConfig::new(300.0, 26.0, 1.0)),
+            init: false,
+        }
+    }
+
     pub fn boolean() -> Self {
         Self::Bool {
             toggle: Spring::new(0.0, SpringConfig::new(380.0, 24.0, 1.0)),
@@ -174,6 +204,15 @@ impl ControlAnim {
         Self::Segmented {
             tab_left: Spring::new(0.0, SpringConfig::new(300.0, 25.0, 1.0)),
             tab_right: Spring::new(0.0, SpringConfig::new(300.0, 25.0, 1.0)),
+            init: false,
+        }
+    }
+
+    pub fn nav_rail() -> Self {
+        Self::NavRail {
+            tab_left: Spring::new(0.0, SpringConfig::new(300.0, 25.0, 1.0)),
+            tab_right: Spring::new(0.0, SpringConfig::new(300.0, 25.0, 1.0)),
+            width: Spring::new(216.0, SpringConfig::new(320.0, 26.0, 1.0)),
             init: false,
         }
     }
@@ -206,13 +245,19 @@ impl ControlAnim {
 
     /// Drives the container-local tab indicator with fluid elastic lead/trail stretch.
     pub fn drive_tab_indicator(&mut self, target_left: f32, target_right: f32, dt: f32) -> bool {
-        let Self::Segmented {
-            tab_left,
-            tab_right,
-            init,
-        } = self
-        else {
-            return false;
+        let (tab_left, tab_right, init) = match self {
+            Self::Segmented {
+                tab_left,
+                tab_right,
+                init,
+            }
+            | Self::NavRail {
+                tab_left,
+                tab_right,
+                init,
+                ..
+            } => (tab_left, tab_right, init),
+            _ => return false,
         };
         if !*init {
             tab_left.snap(target_left);

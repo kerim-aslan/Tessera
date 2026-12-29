@@ -2,5 +2,11 @@
 **/*.rs.bk
 *.pdb
 *.png
+*.pproj
+*.cache
+flint.pipeline.cache
+/-
 snapshots/
 editors/vscode/bin/
+docs/
+*.md

@@ -8,12 +8,44 @@ pub mod config;
 #[cfg(windows)]
 pub mod win32;
 
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, RwLock};
-use tessera_core::{Color, CursorIcon, HitTestRegion, Point, Size};
+#[cfg(not(windows))]
+use tessera_core::MemoryClipboard;
+use tessera_core::{
+    ClipboardProvider, Color, CursorIcon, HitTestRegion, PlatformWindow, Point, Size,
+};
 use winit::window::{CursorIcon as WinitCursor, Window};
 
 pub use config::{ChromeMode, NativeBorder, SystemBackdrop, WindowConfig, WindowCorners};
+
+/// Snapshot of the operating system's accent color and light/dark preference.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SystemAppearance {
+    pub accent: Color,
+    pub is_dark: bool,
+}
+
+impl Default for SystemAppearance {
+    fn default() -> Self {
+        Self {
+            accent: Color::hex(0x5B6BBF),
+            is_dark: false,
+        }
+    }
+}
+
+/// Queries the current OS accent color and light/dark preference (live on Windows 10/11).
+pub fn query_system_appearance() -> SystemAppearance {
+    #[cfg(windows)]
+    {
+        win32::query_system_appearance()
+    }
+    #[cfg(not(windows))]
+    {
+        SystemAppearance::default()
+    }
+}
 
 /// Callback invoked on every `WM_NCHITTEST` to classify points inside the window.
 ///
@@ -29,6 +61,7 @@ pub struct WindowController {
     corners: Arc<AtomicU8>,
     last_cursor: Arc<AtomicU8>,
     needs_transparent: Arc<AtomicBool>,
+    appearance_version: Arc<AtomicU64>,
 }
 
 fn corners_to_u8(c: WindowCorners) -> u8 {
@@ -57,6 +90,7 @@ impl WindowController {
             || config.chrome == ChromeMode::RawFrameless
             || config.backdrop != SystemBackdrop::None;
 
+        let appearance_version = Arc::new(AtomicU64::new(0));
         let controller = Self {
             window: window.clone(),
             hit_test: hit_test.clone(),
@@ -64,14 +98,25 @@ impl WindowController {
             corners: Arc::new(AtomicU8::new(corners_to_u8(config.corners))),
             last_cursor: Arc::new(AtomicU8::new(0)),
             needs_transparent: Arc::new(AtomicBool::new(initial_transparent)),
+            appearance_version: appearance_version.clone(),
         };
 
         #[cfg(windows)]
         {
-            win32::attach_window(&window, config, hit_test);
+            win32::attach_window(&window, config, hit_test, appearance_version);
         }
 
         controller
+    }
+
+    /// Returns the OS accent color and light/dark preference.
+    pub fn system_appearance(&self) -> SystemAppearance {
+        query_system_appearance()
+    }
+
+    /// Monotonically incremented whenever the OS emits a colorization or theme change event.
+    pub fn appearance_version(&self) -> u64 {
+        self.appearance_version.load(Ordering::Relaxed)
     }
 
     pub fn raw_window(&self) -> &Arc<Window> {
@@ -252,10 +297,101 @@ pub fn default_hit_test(resize_grip: f32, titlebar_height: f32) -> impl Fn(Point
     }
 }
 
+/// OS clipboard provider backed by Win32 `CF_UNICODETEXT` on Windows and an
+/// in-memory fallback on other platforms.
+#[derive(Default)]
+pub struct SystemClipboard {
+    #[cfg(not(windows))]
+    fallback: MemoryClipboard,
+}
+
+impl SystemClipboard {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl ClipboardProvider for SystemClipboard {
+    fn get_text(&self) -> Option<String> {
+        #[cfg(windows)]
+        {
+            win32::get_clipboard_text()
+        }
+        #[cfg(not(windows))]
+        {
+            self.fallback.get_text()
+        }
+    }
+
+    fn set_text(&self, text: &str) {
+        #[cfg(windows)]
+        {
+            win32::set_clipboard_text(text);
+        }
+        #[cfg(not(windows))]
+        {
+            self.fallback.set_text(text);
+        }
+    }
+}
+
 /// Utility helper for checking custom border color.
 pub fn border_color_option(color: Option<Color>) -> NativeBorder {
     match color {
         Some(c) => NativeBorder::Color(c),
         None => NativeBorder::Hidden,
+    }
+}
+
+impl WindowController {
+    /// Returns a platform-agnostic clipboard handle backed by the OS clipboard.
+    pub fn clipboard(&self) -> Arc<dyn ClipboardProvider> {
+        Arc::new(SystemClipboard::new())
+    }
+}
+
+impl PlatformWindow for WindowController {
+    fn set_cursor(&self, cursor: CursorIcon) {
+        WindowController::set_cursor(self, cursor);
+    }
+
+    fn set_title(&self, title: &str) {
+        WindowController::set_title(self, title);
+    }
+
+    fn minimize(&self) {
+        WindowController::minimize(self);
+    }
+
+    fn is_maximized(&self) -> bool {
+        WindowController::is_maximized(self)
+    }
+
+    fn set_maximized(&self, maximized: bool) {
+        WindowController::set_maximized(self, maximized);
+    }
+
+    fn toggle_maximize(&self) {
+        WindowController::toggle_maximize(self);
+    }
+
+    fn start_drag(&self) {
+        WindowController::start_drag(self);
+    }
+
+    fn scale_factor(&self) -> f32 {
+        WindowController::scale_factor(self)
+    }
+
+    fn logical_size(&self) -> Size {
+        WindowController::logical_size(self)
+    }
+
+    fn request_redraw(&self) {
+        WindowController::request_redraw(self);
+    }
+
+    fn clipboard(&self) -> Arc<dyn ClipboardProvider> {
+        WindowController::clipboard(self)
     }
 }

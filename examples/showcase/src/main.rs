@@ -78,6 +78,24 @@ struct ShowcaseApp {
 
     page: usize,
     theme_id: usize,
+    sys_appearance: SystemAppearance,
+    is_dark_mode: bool,
+    pastel_filter: bool,
+    reveal_light: bool,
+    density_idx: usize,
+    nav_collapsed: bool,
+    morph_state: u8, // 0=idle, 1=loading, 2=done
+    morph_timer: f32,
+    modal_title: String,
+    modal_body: String,
+    kit_acc_open: bool,
+    kit_toast_open: bool,
+    kit_toast_timer: f32,
+    kit_toast_duration: f32,
+    kit_toast_msg: String,
+    kit_toast_action: String,
+    last_pointer_pos: Point,
+    pending_radial_origin: Option<Point>,
     tab_underline: bool,
     win_corner_mode: usize,
     win_border_w: f32,
@@ -175,12 +193,31 @@ impl ShowcaseApp {
             TessRuntime::from_source(FALLBACK_TESS).expect("fallback tess")
         };
 
+        let sys_appearance = query_system_appearance();
         let mut app = Self {
             ui,
             bindings: Bindings::new(),
             shaders: HashMap::new(),
             page: 0,
             theme_id: 0,
+            sys_appearance,
+            is_dark_mode: sys_appearance.is_dark,
+            pastel_filter: true,
+            reveal_light: false,
+            density_idx: 1,
+            nav_collapsed: false,
+            morph_state: 0,
+            morph_timer: 0.0,
+            modal_title: "Değişiklikleri kaydet?".to_string(),
+            modal_body: "Kapatmadan önce proje ayarlarını kaydetmek ister misin? Kaydedilmeyen düzenlemeler geri alınamaz.".to_string(),
+            kit_acc_open: true,
+            kit_toast_open: false,
+            kit_toast_timer: 0.0,
+            kit_toast_duration: 3.6,
+            kit_toast_msg: "Öğe silindi".to_string(),
+            kit_toast_action: "Geri Al".to_string(),
+            last_pointer_pos: Point::new(600.0, 22.0),
+            pending_radial_origin: None,
             tab_underline: false,
             win_corner_mode: 0,
             win_border_w: 1.0,
@@ -239,7 +276,7 @@ impl ShowcaseApp {
                 ("debug".into(), "00:14:12".into(), "[spring]".into(), "Yay fiziği 0.004s alt adım çözümü aktif".into()),
                 ("error".into(), "00:14:15".into(), "[asset]".into(), "opsiyonel_normal_map.png bulunamadı (fallback)".into()),
             ],
-            slider_a: 64.0,
+            slider_a: 340.0,
             slider_b: 0.85,
             progress_val: 68.0,
             opt_vsync: true,
@@ -270,6 +307,7 @@ impl ShowcaseApp {
             bindings_dirty: true,
             close_requested: false,
         };
+        app.apply_theme_by_id(0, None);
         app.seed_scroll_items();
         app.sync_bindings();
         app
@@ -414,6 +452,29 @@ impl ShowcaseApp {
                 trk("Pastel Opaklık", Color::hex(0x2FA378), "0:square, 42:diamond, 96:circle, 120:square"),
             ],
         );
+
+        let nav = |id: &str, label: &str, icon: &str, badge: &str| {
+            let mut m = HashMap::new();
+            m.insert("id".into(), UiValue::String(id.into()));
+            m.insert("label".into(), UiValue::String(label.into()));
+            m.insert("icon".into(), UiValue::String(icon.into()));
+            if !badge.is_empty() {
+                m.insert("badge".into(), UiValue::String(badge.into()));
+            }
+            m
+        };
+        self.bindings.set_list(
+            "app.nav_items",
+            vec![
+                nav("kinetic", "Kinetik Lab", "zap", ""),
+                nav("components", "Bileşenler", "grid", "56"),
+                nav("forms", "Boxed List & Form", "sliders", ""),
+                nav("surfaces", "Yüzey & Derinlik", "layers", ""),
+                nav("anim", "Animasyon Pisti", "sparkles", ""),
+                nav("editor", "Kod Editörü", "file_code", ""),
+                nav("studio", "Stüdyo & Tuval", "palette", ""),
+            ],
+        );
     }
 
     fn push_toast(&mut self, kind: &str, text: impl Into<String>) {
@@ -435,7 +496,63 @@ impl ShowcaseApp {
         let b = &mut self.bindings;
         b.set_num("app.page", self.page as f64);
         b.set_num("app.theme_id", self.theme_id as f64);
-        b.set_num("app.shader_light", if self.theme_id == 4 { 0.0 } else { 1.0 });
+        b.set_color("app.sys_accent", self.sys_appearance.accent);
+        b.set_bool("app.pastel_filter", self.pastel_filter);
+        b.set_bool("app.reveal_light", self.reveal_light);
+        b.set_str("app.mode_label", if self.is_dark_mode { "Koyu" } else { "Açık" });
+        let (nav_id, crumb_tail, page_title) = match self.page {
+            0 => ("kinetic", "Kinetik Lab", "Mat Pastel Yüzeyler + Tam Kinetik Animasyonlar"),
+            1 => ("components", "Bileşenler", "Varsayılan Bileşen Kütüphanesi (Matte Pastel v0.3)"),
+            2 => ("forms", "Boxed List & Form", "GNOME Boxed List & Klavye Erişilebilir Formlar"),
+            3 => ("surfaces", "Yüzey & Derinlik", "5 Seviyeli Mat Tonal Yüzeyler & Pencere Katmanları"),
+            4 => ("anim", "Animasyon Pisti", "5-Yay Fiziği Karşılaştırma Pisti & WGSL Shader"),
+            5 => ("editor", "Kod Editörü", "Bölünmüş Çalışma Alanı, Dosya Ağacı & Kod Editörü"),
+            _ => ("studio", "Stüdyo & Tuval", "Çizim & Oyun Motoru Stüdyo Araçları"),
+        };
+        b.set_str("app.active_nav", nav_id);
+        b.set_bool("app.nav_collapsed", self.nav_collapsed);
+        b.set_str("app.page_crumb", format!("Tessera  /  Matte Pastel  /  {crumb_tail}"));
+        b.set_str("app.page_title", page_title);
+        b.set_str("app.modal_title", self.modal_title.clone());
+        b.set_str("app.modal_body", self.modal_body.clone());
+        let (morph_lbl, morph_tone, morph_loading) = match self.morph_state {
+            1 => ("Derleniyor...", "primary", true),
+            2 => ("Tamamlandı", "ok", false),
+            _ => ("Projeyi Derle", "primary", false),
+        };
+        b.set_str("app.morph_btn_label", morph_lbl);
+        b.set_str("app.morph_btn_tone", morph_tone);
+        b.set_bool("app.morph_loading", morph_loading);
+        b.set_str(
+            "app.density_label",
+            match self.density_idx {
+                0 => "Compact",
+                2 => "Spacious",
+                _ => "Regular",
+            },
+        );
+        b.set_str(
+            "app.sys_accent_hex",
+            {
+                let c = self.sys_appearance.accent;
+                format!(
+                    "#{:02X}{:02X}{:02X} · {}",
+                    (c.r * 255.0).round() as u8,
+                    (c.g * 255.0).round() as u8,
+                    (c.b * 255.0).round() as u8,
+                    if self.sys_appearance.is_dark { "Koyu" } else { "Açık" }
+                )
+            },
+        );
+        b.set_bool("app.kit_acc_open", self.kit_acc_open);
+        b.set_bool("app.kit_toast_open", self.kit_toast_open);
+        b.set_str("app.kit_toast_msg", self.kit_toast_msg.clone());
+        b.set_str("app.kit_toast_action", self.kit_toast_action.clone());
+        b.set_num(
+            "app.kit_toast_progress",
+            (self.kit_toast_timer / self.kit_toast_duration.max(0.1)).clamp(0.0, 1.0) as f64,
+        );
+        b.set_num("app.shader_light", if b.theme().is_dark { 0.0 } else { 1.0 });
         b.set_str("app.tab_motion", if self.tab_underline { "underline" } else { "pill" });
         b.set_str(
             "app.tab_motion_btn",
@@ -657,7 +774,7 @@ impl ShowcaseApp {
         b.set_list("app.logs", log_list);
 
         b.set_num("app.slider_a", self.slider_a as f64);
-        b.set_str("app.slider_a_lbl", format!("{}%", self.slider_a.round() as i32));
+        b.set_str("app.slider_a_lbl", format!("{} N/m", self.slider_a.round() as i32));
         b.set_num("app.slider_b", self.slider_b as f64);
         b.set_num("app.progress_val", self.progress_val as f64);
         b.set_bool("app.opt_vsync", self.opt_vsync);
@@ -703,10 +820,12 @@ impl ShowcaseApp {
         );
 
         let theme_name = match self.theme_id {
-            0 => "Pastel Atelier",
-            1 => "Blossom Cream",
-            2 => "Matcha Mist",
-            3 => "Sky Seed",
+            0 if self.pastel_filter => "Sistem (Pastel)",
+            0 => "Sistem (Ham)",
+            1 => "Porcelain",
+            2 => "Sage Paper",
+            3 => "Warm Clay",
+            4 => "Dusty Rose",
             _ => "Velvet Dusk",
         };
         b.set_str("app.theme_label", theme_name);
@@ -749,13 +868,142 @@ impl ShowcaseApp {
             "app.win_close" => self.close_requested = true,
             "app.set_page" => {
                 if let Some(p) = act.arg_usize(0) {
-                    self.page = p.min(5);
+                    self.page = p.min(6);
                 }
+            }
+            "app.select_nav" => {
+                if let Some(id) = act.arg_str(0) {
+                    self.page = match id {
+                        "kinetic" => 0,
+                        "components" => 1,
+                        "forms" => 2,
+                        "surfaces" => 3,
+                        "anim" => 4,
+                        "editor" => 5,
+                        "studio" => 6,
+                        _ => 0,
+                    };
+                }
+            }
+            "app.toggle_nav_rail" => {
+                if let Some(c) = act.arg_bool(0) {
+                    self.nav_collapsed = c;
+                } else {
+                    self.nav_collapsed = !self.nav_collapsed;
+                }
+            }
+            "app.toggle_dark_mode" => {
+                self.is_dark_mode = !self.is_dark_mode;
+                self.queue_radial_transition();
+                self.apply_theme_by_id(self.theme_id, Some(window));
+            }
+            "app.run_morph_build" => {
+                if self.morph_state == 0 {
+                    self.morph_state = 1;
+                    self.morph_timer = 1.05;
+                }
+            }
+            "app.open_hero_detail" => {
+                let idx = act.arg_usize(0).unwrap_or(0);
+                let (t, b) = match idx {
+                    0 => (
+                        "Matte Frosted Layer",
+                        "Yalnızca yüzen katmanlarda (sidebar, popover, menü, HUD) kullanılan sakin mat yüzeyler — sıfır neon, odak dışı pencerede otomatik opak fallback.",
+                    ),
+                    1 => (
+                        "Spring Physics Engine",
+                        "tessera-anim yarı-örtük Euler alt-adımlamalı yay motoru: hedef orta yolda değişse bile mevcut hız (velocity) korunur.",
+                    ),
+                    _ => (
+                        "M3 Expressive Shape Morph",
+                        "Bileşenler basılma ve seçilme anında köşe yarıçapını ve durumunu organik olarak dönüştürür; sistem rengi OKLCH ile mat pastele dengelenir.",
+                    ),
+                };
+                self.modal_title = t.to_string();
+                self.modal_body = b.to_string();
+                self.modal_open = true;
             }
             "app.set_theme" => {
                 if let Some(id) = act.arg_usize(0) {
+                    if id == 5 {
+                        self.is_dark_mode = true;
+                    }
+                    self.queue_radial_transition();
                     self.apply_theme_by_id(id, Some(window));
                 }
+            }
+            "app.set_pastel_filter" => {
+                if let Some(v) = act.arg_bool(0) {
+                    self.pastel_filter = v;
+                    self.queue_radial_transition();
+                    self.apply_theme_by_id(0, Some(window));
+                    self.kit_toast_msg = if v {
+                        "OKLCH Mat Pastel filtresi açıldı".into()
+                    } else {
+                        "Ham sistem vurgu rengi etkin".into()
+                    };
+                    self.kit_toast_action.clear();
+                    self.kit_toast_open = true;
+                    self.kit_toast_timer = 3.2;
+                    self.kit_toast_duration = 3.2;
+                }
+            }
+            "app.set_reveal_light" => {
+                if let Some(v) = act.arg_bool(0) {
+                    self.reveal_light = v;
+                    self.apply_theme_by_id(self.theme_id, Some(window));
+                    self.kit_toast_msg = if v {
+                        "Opt-in imleç ışığı (reveal_light) açıldı".into()
+                    } else {
+                        "İmleç ışığı kapatıldı (mat yüzey)".into()
+                    };
+                    self.kit_toast_action.clear();
+                    self.kit_toast_open = true;
+                    self.kit_toast_timer = 3.2;
+                    self.kit_toast_duration = 3.2;
+                }
+            }
+            "app.cycle_density" => {
+                self.density_idx = (self.density_idx + 1) % 3;
+                self.apply_theme_by_id(self.theme_id, Some(window));
+                let name = match self.density_idx {
+                    0 => "Compact (IDE)",
+                    2 => "Spacious",
+                    _ => "Regular",
+                };
+                self.kit_toast_msg = format!("Yoğunluk: {name}");
+                self.kit_toast_action.clear();
+                self.kit_toast_open = true;
+                self.kit_toast_timer = 3.0;
+                self.kit_toast_duration = 3.0;
+            }
+            "app.toggle_kit_acc" => {
+                if let Some(v) = act.arg_bool(0) {
+                    self.kit_acc_open = v;
+                } else {
+                    self.kit_acc_open = !self.kit_acc_open;
+                }
+            }
+            "app.trigger_kit_toast" => {
+                let msg = act.arg_str(0).unwrap_or("Kayıt arşivlendi").to_string();
+                self.kit_toast_msg = msg;
+                self.kit_toast_action = "Geri Al".into();
+                self.kit_toast_open = true;
+                self.kit_toast_timer = 4.5;
+                self.kit_toast_duration = 4.5;
+            }
+            "app.undo_kit_toast" => {
+                self.kit_toast_open = false;
+                self.kit_toast_timer = 0.0;
+                self.kit_toast_msg = "İşlem geri alındı".into();
+                self.kit_toast_action.clear();
+                self.kit_toast_open = true;
+                self.kit_toast_timer = 2.4;
+                self.kit_toast_duration = 2.4;
+            }
+            "app.close_kit_toast" => {
+                self.kit_toast_open = false;
+                self.kit_toast_timer = 0.0;
             }
             "app.set_slider_a" => {
                 if let Some(v) = act.arg_f32(0) {
@@ -894,7 +1142,11 @@ impl ShowcaseApp {
                     self.push_toast("info", lbl);
                 }
             }
-            "app.open_modal" => self.modal_open = true,
+            "app.open_modal" => {
+                self.modal_title = "Değişiklikleri kaydet?".to_string();
+                self.modal_body = "Kapatmadan önce proje ayarlarını kaydetmek ister misin? Kaydedilmeyen düzenlemeler geri alınamaz.".to_string();
+                self.modal_open = true;
+            }
             "app.close_modal" => self.modal_open = false,
             "app.confirm_modal" => {
                 self.modal_open = false;
@@ -920,7 +1172,8 @@ impl ShowcaseApp {
                 let val = act.arg_str(0).unwrap_or("").to_string();
                 self.ctx_open = false;
                 if val == "theme" {
-                    let next = (self.theme_id + 1) % 5;
+                    let next = (self.theme_id + 1) % 6;
+                    self.queue_radial_transition();
                     self.apply_theme_by_id(next, Some(window));
                 }
                 self.push_toast("info", format!("Bağlam menüsü: {val}"));
@@ -965,7 +1218,8 @@ impl ShowcaseApp {
                 self.cmd_open = false;
                 match id.as_str() {
                     "theme_next" => {
-                        let next = (self.theme_id + 1) % 5;
+                        let next = (self.theme_id + 1) % 6;
+                        self.queue_radial_transition();
                         self.apply_theme_by_id(next, Some(window));
                     }
                     "page_editor" => self.page = 4,
@@ -1132,9 +1386,12 @@ impl ShowcaseApp {
                 self.logs.clear();
             }
             "app.toast" => {
-                let kind = act.arg_str(0).unwrap_or("info").to_string();
                 let msg = act.arg_str(1).unwrap_or("Bildirim").to_string();
-                self.push_toast(&kind, msg);
+                self.kit_toast_msg = msg;
+                self.kit_toast_action.clear();
+                self.kit_toast_open = true;
+                self.kit_toast_timer = 3.6;
+                self.kit_toast_duration = 3.6;
             }
             _ => {}
         }
@@ -1157,30 +1414,40 @@ impl ShowcaseApp {
         }
     }
 
+    fn queue_radial_transition(&mut self) {
+        if !self.bindings.theme().reduced_motion {
+            self.pending_radial_origin = Some(self.last_pointer_pos);
+        }
+    }
+
     fn apply_theme_by_id(&mut self, id: usize, window: Option<&WindowController>) {
-        self.theme_id = id.min(4);
-        let is_dark = match self.theme_id {
-            0 => {
-                self.bindings.apply_pastel_atelier();
-                false
-            }
-            1 => {
-                self.bindings.apply_pastel_blossom();
-                false
-            }
-            2 => {
-                self.bindings.apply_pastel_matcha();
-                false
-            }
-            3 => {
-                self.bindings.apply_seed_pastel(Color::hex(0x6FA8FF), false);
-                false
-            }
-            _ => {
-                self.bindings.apply_pastel_lavender();
-                true
-            }
+        self.theme_id = id.min(5);
+        let density = match self.density_idx {
+            0 => Density::Compact,
+            2 => Density::Spacious,
+            _ => Density::Regular,
         };
+        let dark = self.is_dark_mode;
+        let mut next = match self.theme_id {
+            0 => Theme::from_system_color(
+                self.sys_appearance.accent,
+                dark,
+                self.pastel_filter,
+            ),
+            1 => if dark { Theme::pastel_lavender() } else { Theme::pastel_atelier() },
+            2 => if dark {
+                Theme::from_system_color(Color::hex(0x3B8A76), true, true)
+            } else {
+                Theme::pastel_matcha()
+            },
+            3 => if dark { Theme::pastel_clay_dark() } else { Theme::pastel_clay() },
+            4 => if dark { Theme::pastel_rose() } else { Theme::pastel_blossom() },
+            _ => Theme::pastel_lavender(),
+        };
+        next.density = density;
+        next.reveal_light_default = self.reveal_light;
+        let is_dark = next.is_dark;
+        self.bindings.apply_theme(next);
         if let Some(w) = window {
             w.set_dark_mode(is_dark);
         }
@@ -1205,7 +1472,7 @@ impl ShowcaseApp {
 
         self.ui.render(painter, &self.shaders, |slot, vp, p| {
             if slot == "studio_canvas" {
-                let is_dark = self.theme_id == 4;
+                let is_dark = self.bindings.theme().is_dark;
                 let bg = if is_dark {
                     Color::hex(0x161824)
                 } else {
@@ -1314,10 +1581,10 @@ impl ShowcaseApp {
                 let pill_x = track_x + sp.value * track_w - stretch * 0.5;
                 let pill = Rect::new(pill_x, cy - 11.0, pill_w, 22.0);
 
-                p.shadow(pill, 11.0, Shadow::elevation(10.0, 2.0, col.with_alpha(0.28)));
+                p.shadow(pill, 11.0, Shadow::elevation(6.0, 2.0, Color::BLACK.with_alpha(0.18)));
                 p.quad(pill)
                     .fill(col)
-                    .border(1.0, Color::WHITE.with_alpha(0.45))
+                    .border(1.0, Color::WHITE.with_alpha(0.28))
                     .radius(11.0)
                     .draw();
             }
@@ -1325,7 +1592,7 @@ impl ShowcaseApp {
     }
 
     fn ensure_shaders(&mut self, renderer: &mut Renderer) {
-        if self.page == 1 && !self.shaders.contains_key("pastel_silk") {
+        if self.page == 4 && !self.shaders.contains_key("pastel_silk") {
             let silk = renderer.register_fragment_shader("pastel_silk", PASTEL_SILK_WGSL);
             self.shaders.insert("pastel_silk".into(), silk);
         }
@@ -1352,7 +1619,7 @@ impl ShowcaseApp {
         let mut renderer =
             Renderer::new_headless(width, height).expect("headless wgpu renderer failed");
 
-        self.page = page.min(5);
+        self.page = page.min(6);
         self.ensure_shaders(&mut renderer);
         self.modal_open = modal_open;
         self.drawer_open = drawer_open;
@@ -1366,12 +1633,18 @@ impl ShowcaseApp {
         if let Some(bw) = win_border_w {
             self.win_border_w = bw;
         }
+        if theme_id >= 1 && theme_id <= 4 {
+            self.is_dark_mode = false;
+        }
         self.apply_theme_by_id(theme_id, None);
         self.workspace_h = (height as f32 - 130.0).max(620.0);
         if show_toast {
-            self.push_toast("ok", "Tessera Modülü #01 hazır!");
+            self.kit_toast_msg = "Öğe silindi — Geri Alabilirsin.".into();
+            self.kit_toast_open = true;
+            self.kit_toast_timer = 3.2;
+            self.kit_toast_duration = 3.2;
         }
-        if self.page == 1 {
+        if self.page == 4 {
             self.race_target = 0.68;
             for s in &mut self.race_springs {
                 s.set_target(self.race_target);
@@ -1435,6 +1708,12 @@ impl TesseraApp for ShowcaseApp {
     }
 
     fn on_pointer(&mut self, event: PointerEvent, window: &WindowController) {
+        match event {
+            PointerEvent::Moved(pos) | PointerEvent::Pressed { position: pos, .. } => {
+                self.last_pointer_pos = pos;
+            }
+            _ => {}
+        }
         let (_, actions) = self.ui.on_pointer(event, &self.bindings);
         for act in actions {
             self.handle_action(act, window);
@@ -1501,7 +1780,52 @@ impl TesseraApp for ShowcaseApp {
             return false;
         }
 
+        if ctx.system_appearance_changed {
+            self.sys_appearance = ctx.system_appearance;
+            self.is_dark_mode = ctx.system_appearance.is_dark;
+            if self.theme_id == 0 {
+                self.pending_radial_origin = Some(Point::new(ctx.size.width * 0.5, 22.0));
+                self.apply_theme_by_id(0, Some(ctx.window));
+            }
+            self.bindings_dirty = true;
+        }
+
+        if let Some(origin) = self.pending_radial_origin.take() {
+            ctx.start_radial_transition(origin);
+        }
+
         let mut anim = false;
+
+        if self.morph_state == 1 {
+            self.morph_timer -= ctx.dt;
+            if self.morph_timer <= 0.0 {
+                self.morph_state = 2;
+                self.morph_timer = 1.6;
+                self.kit_toast_msg = "Derleme tamamlandı (0 hata)".into();
+                self.kit_toast_action.clear();
+                self.kit_toast_open = true;
+                self.kit_toast_timer = 3.6;
+                self.kit_toast_duration = 3.6;
+                self.bindings_dirty = true;
+            }
+            anim = true;
+        } else if self.morph_state == 2 {
+            self.morph_timer -= ctx.dt;
+            if self.morph_timer <= 0.0 {
+                self.morph_state = 0;
+                self.bindings_dirty = true;
+            }
+            anim = true;
+        }
+
+        if self.kit_toast_open {
+            self.kit_toast_timer = (self.kit_toast_timer - ctx.dt).max(0.0);
+            if self.kit_toast_timer <= 0.0 {
+                self.kit_toast_open = false;
+            }
+            self.bindings_dirty = true;
+            anim = true;
+        }
 
         let now_square = ctx.window.is_snapped_or_maximized();
         if now_square != self.is_maximized {
@@ -1535,7 +1859,7 @@ impl TesseraApp for ShowcaseApp {
         }
 
         // Keep shader running smoothly on Animation Lab page
-        if self.page == 1 {
+        if self.page == 4 {
             anim = true;
         }
 
@@ -1632,13 +1956,14 @@ fn main() {
         );
     }
 
-    let config = WindowConfig::new("Tessera — Component & Animation Studio")
+    let sys = query_system_appearance();
+    let config = WindowConfig::new("Tessera — Matte Pastel Component & Animation Studio")
         .with_size(1200.0, 780.0)
         .with_min_size(860.0, 560.0)
         .with_chrome(ChromeMode::CustomBorderless)
         .with_corners(WindowCorners::Round)
         .with_native_border(NativeBorder::Hidden)
-        .with_dark_mode(false);
+        .with_dark_mode(sys.is_dark);
 
     tessera::run(config, app);
 }

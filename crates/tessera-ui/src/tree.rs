@@ -7,8 +7,10 @@ use tessera_anim::SpringConfig;
 use tessera_core::{Color, CornerRadius, HitTestRegion, Point, Rect};
 use tessera_lang::{Expr, Item};
 use tessera_render::{FontKind, TextureId};
+use tessera_theme::{Density, ElevationLevel, MaterialKind};
 
 use crate::anim_state::{ControlAnim, VisualAnim};
+use crate::text_edit::TextEditState;
 use crate::value::UiValue;
 use crate::widget::CustomWidget;
 
@@ -153,6 +155,28 @@ pub struct VisualStyle {
     pub motion: String,
     pub tooltip: Option<String>,
     pub shortcut: Option<String>,
+    /// Unified component visual variant (`"solid"`, `"tonal"`, `"outline"`, `"ghost"`, `"danger"`, `"link"`).
+    pub variant: String,
+    /// Unified semantic tone (`"neutral"`, `"primary"`, `"ok"`, `"warn"`, `"danger"`, `"info"`).
+    pub tone: String,
+    /// Unified control size token (`"xs"`, `"sm"`, `"md"`, `"lg"`).
+    pub control_size: Option<String>,
+    /// Surface material treatment (`Solid`, `Tonal`, `Glass`, `GlassClear`, `Mica`).
+    pub material: MaterialKind,
+    /// Optional Fluent elevation level (`Flat..Modal`).
+    pub elevation: Option<ElevationLevel>,
+    /// Optional density override (`Compact`, `Regular`, `Spacious`).
+    pub density: Option<Density>,
+    /// Opt-in pointer-following reveal light (OFF by default!).
+    pub reveal_light: bool,
+    /// Connected Hero Morph identifier (`morph_id: "card_1"`).
+    pub morph_id: Option<String>,
+    /// Window-level theme name (`"system"`, `"porcelain"`, `"sage"`, `"clay"`, `"rose"`, ...).
+    pub theme_name: Option<String>,
+    /// Window-level OKLCH matte pastel filter toggle (defaults to `true`).
+    pub pastel_filter: Option<bool>,
+    /// Window-level reduced-motion accessibility toggle.
+    pub reduced_motion: Option<bool>,
     pub anim_config: SpringConfig,
     pub hover: StyleOverrides,
     pub press: StyleOverrides,
@@ -184,6 +208,17 @@ impl Default for VisualStyle {
             motion: String::new(),
             tooltip: None,
             shortcut: None,
+            variant: String::new(),
+            tone: String::new(),
+            control_size: None,
+            material: MaterialKind::Solid,
+            elevation: None,
+            density: None,
+            reveal_light: false,
+            morph_id: None,
+            theme_name: None,
+            pastel_filter: None,
+            reduced_motion: None,
             anim_config: SpringConfig::new(260.0, 22.0, 1.0),
             hover: StyleOverrides::default(),
             press: StyleOverrides::default(),
@@ -329,6 +364,15 @@ pub struct TimelineTrack {
     pub keyframes: Vec<KeyframePoint>,
 }
 
+/// Entry for `nav_rail` / `sidebar` navigation items.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NavItem {
+    pub id: String,
+    pub label: String,
+    pub icon: Option<String>,
+    pub badge: Option<String>,
+}
+
 /// Tool button entry for `toolbar` tool palettes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolItem {
@@ -348,8 +392,603 @@ pub struct LogEntry {
     pub message: String,
 }
 
+#[derive(Debug, Clone)]
+pub struct ButtonState {
+    pub label: String,
+    pub icon: Option<String>,
+    pub trailing_icon: Option<String>,
+    pub loading: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct SliderState {
+    pub label: Option<String>,
+    pub value: f32,
+    pub min: f32,
+    pub max: f32,
+    pub step: f32,
+    pub value_text: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ProgressState {
+    pub label: Option<String>,
+    pub value: f32,
+    pub min: f32,
+    pub max: f32,
+    pub value_text: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct TextInputState {
+    pub value: String,
+    pub placeholder: String,
+    pub edit: TextEditState,
+    pub icon: Option<String>,
+    pub clearable: bool,
+    pub error: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ChipState {
+    pub label: String,
+    pub icon: Option<String>,
+    pub dot: bool,
+    pub removable: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct CalloutState {
+    pub title: String,
+    pub description: Option<String>,
+    pub variant: String,
+    pub icon: Option<String>,
+    pub dismissible: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct StepperState {
+    pub label: Option<String>,
+    pub value: f32,
+    pub min: f32,
+    pub max: f32,
+    pub step: f32,
+    pub suffix: Option<String>,
+    pub editing_text: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct TextAreaState {
+    pub value: String,
+    pub placeholder: String,
+    pub edit: TextEditState,
+    pub scroll_y: f32,
+}
+
+#[derive(Debug, Clone)]
+pub struct SelectState {
+    pub value: String,
+    pub placeholder: String,
+    pub options: Vec<SelectOption>,
+    pub searchable: bool,
+    pub open: bool,
+    pub query: String,
+    pub highlighted: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct ContextMenuState {
+    pub open: bool,
+    pub items: Vec<MenuItem>,
+    pub anchor_pos: Option<Point>,
+    pub highlighted: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct DrawerState {
+    pub open: bool,
+    pub side: String,
+    pub title: Option<String>,
+    pub panel_size: f32,
+}
+
+#[derive(Debug, Clone)]
+pub struct DialogState {
+    pub open: bool,
+    pub title: Option<String>,
+    pub panel_w: f32,
+    pub panel_h: Option<f32>,
+}
+
+#[derive(Debug, Clone)]
+pub struct TreeViewState {
+    pub selected: String,
+    pub items: Vec<TreeItem>,
+    pub scroll_y: f32,
+}
+
+#[derive(Debug, Clone)]
+pub struct TableState {
+    pub columns: Vec<TableColumn>,
+    pub rows: Vec<TableRow>,
+    pub sort_by: Option<String>,
+    pub sort_asc: bool,
+    pub multi_select: bool,
+    pub scroll_y: f32,
+}
+
+#[derive(Debug, Clone)]
+pub struct TabsState {
+    pub active_id: String,
+    pub items: Vec<TabItem>,
+    pub addable: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct CommandPaletteState {
+    pub open: bool,
+    pub placeholder: String,
+    pub items: Vec<CommandItem>,
+    pub query: String,
+    pub highlighted: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct CodeViewState {
+    pub value: String,
+    pub language: String,
+    pub active_line: usize,
+    pub edit: TextEditState,
+    pub editable: bool,
+    pub scroll_y: f32,
+}
+
+#[derive(Debug, Clone)]
+pub struct ColorPickerState {
+    pub color: Color,
+    pub h: f32,
+    pub s: f32,
+    pub v: f32,
+    pub a: f32,
+    pub swatches: Vec<Color>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ScrubState {
+    pub label: Option<String>,
+    pub value: f32,
+    pub min: f32,
+    pub max: f32,
+    pub step: f32,
+    pub suffix: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Vec2InputState {
+    pub label: Option<String>,
+    pub values: [f32; 2],
+    pub step: f32,
+    pub suffix: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Vec3InputState {
+    pub label: Option<String>,
+    pub values: [f32; 3],
+    pub step: f32,
+    pub suffix: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct LayerListState {
+    pub selected: String,
+    pub items: Vec<LayerItem>,
+    pub scroll_y: f32,
+}
+
+#[derive(Debug, Clone)]
+pub struct PropertyGridState {
+    pub title: String,
+    pub icon: Option<String>,
+    pub expanded: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct TimelineState {
+    pub frame: f32,
+    pub duration: f32,
+    pub playing: bool,
+    pub tracks: Vec<TimelineTrack>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ToolbarState {
+    pub active_id: String,
+    pub vertical: bool,
+    pub items: Vec<ToolItem>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ConsoleState {
+    pub items: Vec<LogEntry>,
+    pub filter: String,
+    pub scroll_y: f32,
+}
+
+#[derive(Debug, Clone)]
+pub struct ActionRowState {
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub icon: Option<String>,
+    pub trailing_text: Option<String>,
+    pub chevron: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct SwitchRowState {
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub icon: Option<String>,
+    pub checked: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct EmptyStateData {
+    pub title: String,
+    pub description: Option<String>,
+    pub icon: Option<String>,
+    pub action_label: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ToastState {
+    pub message: String,
+    pub tone: String,
+    pub action_label: Option<String>,
+    pub open: bool,
+    pub progress: f32,
+}
+
+#[derive(Debug, Clone)]
+pub struct SplitButtonState {
+    pub label: String,
+    pub icon: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct NavRailState {
+    pub active_id: String,
+    pub items: Vec<NavItem>,
+    pub collapsed: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct AccordionState {
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub icon: Option<String>,
+    pub expanded: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct AvatarState {
+    pub initials: String,
+    pub color: Option<Color>,
+    pub status: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MenuBarState {
+    pub items: Vec<String>,
+    pub active: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct IfBranchState {
+    pub condition: Expr,
+    pub then_ast: Vec<Item>,
+    pub else_ast: Vec<Item>,
+    pub current_branch: Option<bool>,
+}
+
+#[derive(Debug, Clone)]
+pub struct EachRepeaterState {
+    pub binding: String,
+    pub iterable: Expr,
+    pub template: Vec<Item>,
+    pub last_items: Vec<HashMap<String, UiValue>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RangeSliderState {
+    pub label: Option<String>,
+    pub min_val: f32,
+    pub max_val: f32,
+    pub min: f32,
+    pub max: f32,
+    pub step: f32,
+    pub value_text: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct DatePickerState {
+    pub value: String,
+    pub min_date: Option<String>,
+    pub max_date: Option<String>,
+    pub format: String,
+    pub placeholder: String,
+    pub open: bool,
+    pub view_year: i32,
+    pub view_month: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct TimePickerState {
+    pub value: String,
+    pub format: String,
+    pub placeholder: String,
+    pub open: bool,
+    pub hour: u32,
+    pub minute: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct MultiSelectState {
+    pub options: Vec<SelectOption>,
+    pub selected: Vec<String>,
+    pub placeholder: String,
+    pub searchable: bool,
+    pub allow_custom: bool,
+    pub open: bool,
+    pub query: String,
+    pub highlighted: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct ColorWheelState {
+    pub color: Color,
+    pub h: f32,
+    pub s: f32,
+    pub v: f32,
+    pub a: f32,
+}
+
+#[derive(Debug, Clone)]
+pub struct UnitInputState {
+    pub label: Option<String>,
+    pub value: f32,
+    pub unit: String,
+    pub min: Option<f32>,
+    pub max: Option<f32>,
+    pub step: f32,
+    pub editing_text: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct HotkeyInputState {
+    pub value: String,
+    pub placeholder: String,
+    pub recording: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct SearchFilterBarState {
+    pub query: String,
+    pub filters: Vec<String>,
+    pub active_filters: Vec<String>,
+    pub count_text: Option<String>,
+    pub placeholder: String,
+    pub edit: TextEditState,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct NotificationItem {
+    pub id: String,
+    pub message: String,
+    pub tone: String,
+    pub action_label: Option<String>,
+    pub ttl: f32,
+    pub elapsed: f32,
+}
+
+#[derive(Debug, Clone)]
+pub struct TooltipCardState {
+    pub title: String,
+    pub description: Option<String>,
+    pub shortcut: Option<String>,
+    pub side: String,
+    pub delay: f32,
+    pub open: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct AlertDialogState {
+    pub title: String,
+    pub description: Option<String>,
+    pub tone: String,
+    pub confirm_label: String,
+    pub cancel_label: String,
+    pub open: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct NotificationStackState {
+    pub items: Vec<NotificationItem>,
+    pub max_visible: usize,
+    pub position: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct SplitDropdownPanelState {
+    pub label: String,
+    pub icon: Option<String>,
+    pub open: bool,
+    pub mode: String,
+    pub panel_w: f32,
+    pub max_h: f32,
+    pub items: Vec<MenuItem>,
+}
+
+#[derive(Debug, Clone)]
+pub struct DrawerPanelState {
+    pub side: String,
+    pub size: f32,
+    pub min_size: f32,
+    pub max_size: f32,
+    pub collapsed: bool,
+    pub title: Option<String>,
+    pub icon: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct FloatingPanelState {
+    pub title: String,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub open: bool,
+    pub minimized: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct RadialMenuState {
+    pub open: bool,
+    pub anchor_pos: Option<Point>,
+    pub items: Vec<MenuItem>,
+    pub radius: f32,
+    pub highlighted: Option<usize>,
+}
+
+#[derive(Debug, Clone)]
+pub struct DropZoneState {
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub icon: Option<String>,
+    pub accept: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PathBarState {
+    pub path: String,
+    pub placeholder: String,
+    pub editing: bool,
+    pub edit: TextEditState,
+}
+
+#[derive(Debug, Clone)]
+pub struct PaginationState {
+    pub page: usize,
+    pub total_pages: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct WizardStepsState {
+    pub steps: Vec<String>,
+    pub active_step: usize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct GridItem {
+    pub id: String,
+    pub label: String,
+    pub subtitle: Option<String>,
+    pub color: Option<Color>,
+    pub icon: Option<String>,
+    pub badge: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct VirtualGridState {
+    pub items: Vec<GridItem>,
+    pub item_w: f32,
+    pub item_h: f32,
+    pub gap: f32,
+    pub selected: Vec<String>,
+    pub scroll_y: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CurvePoint {
+    pub x: f32,
+    pub y: f32,
+    pub in_dx: f32,
+    pub in_dy: f32,
+    pub out_dx: f32,
+    pub out_dy: f32,
+}
+
+#[derive(Debug, Clone)]
+pub struct CurveEditorState {
+    pub points: Vec<CurvePoint>,
+    pub min_x: f32,
+    pub max_x: f32,
+    pub min_y: f32,
+    pub max_y: f32,
+    pub snap: f32,
+    pub grid: bool,
+    pub selected_point: Option<usize>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SparklineState {
+    pub data: Vec<f32>,
+    pub mode: String,
+    pub min: Option<f32>,
+    pub max: Option<f32>,
+    pub color: Option<Color>,
+    pub fill: bool,
+    pub grid: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct GraphNode {
+    pub id: String,
+    pub title: String,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub inputs: Vec<String>,
+    pub outputs: Vec<String>,
+    pub selected: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraphEdge {
+    pub from_node: String,
+    pub from_pin: usize,
+    pub to_node: String,
+    pub to_pin: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct NodeGraphState {
+    pub nodes: Vec<GraphNode>,
+    pub edges: Vec<GraphEdge>,
+    pub pan_x: f32,
+    pub pan_y: f32,
+    pub zoom: f32,
+    pub connecting_from: Option<(String, usize)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryItem {
+    pub label: String,
+    pub icon: Option<String>,
+    pub time: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct HistoryListState {
+    pub items: Vec<HistoryItem>,
+    pub active_index: usize,
+    pub scroll_y: f32,
+}
+
 /// Typed stateful widget payload stored directly in the `UiTree` arena,
-/// plus an open `Custom` variant backed by `Box<dyn CustomWidget>`.
+/// with heavy variants boxed so lightweight nodes (`Text`, `Spacer`, `Row`)
+/// keep every `UiNode` slot compact, plus an open `Custom` variant backed by `Box<dyn CustomWidget>`.
 #[derive(Debug)]
 pub enum WidgetKind {
     Window,
@@ -362,11 +1001,7 @@ pub enum WidgetKind {
     Spacer,
     Divider,
     Segmented,
-    Button {
-        label: String,
-        icon: Option<String>,
-        loading: bool,
-    },
+    Button(Box<ButtonState>),
     IconButton {
         icon: String,
     },
@@ -401,55 +1036,23 @@ pub enum WidgetKind {
         label: Option<String>,
         selected: bool,
     },
-    Slider {
-        label: Option<String>,
-        value: f32,
-        min: f32,
-        max: f32,
-        step: f32,
-        value_text: Option<String>,
-    },
-    Progress {
-        label: Option<String>,
-        value: f32,
-        min: f32,
-        max: f32,
-        value_text: Option<String>,
-    },
+    Slider(Box<SliderState>),
+    Progress(Box<ProgressState>),
     RingProgress {
         value: f32,
         min: f32,
         max: f32,
         thickness: f32,
     },
-    TextInput {
-        value: String,
-        placeholder: String,
-        cursor: usize,
-        select_all: bool,
-        icon: Option<String>,
-        clearable: bool,
-        error: bool,
-    },
+    TextInput(Box<TextInputState>),
     /// Keyboard shortcut keycap badge (`kbd("Ctrl+K")`).
     Kbd {
         keys: String,
     },
     /// Selectable and optionally removable pastel pill (`chip("Rust")`).
-    Chip {
-        label: String,
-        icon: Option<String>,
-        dot: bool,
-        removable: bool,
-    },
+    Chip(Box<ChipState>),
     /// Pastel tinted callout / alert box (`callout("Title") { variant: "info", description: "..." }`).
-    Callout {
-        title: String,
-        description: Option<String>,
-        variant: String,
-        icon: Option<String>,
-        dismissible: bool,
-    },
+    Callout(Box<CalloutState>),
     /// Animated GPU loading spinner (`spinner { label: "Loading..." }`).
     Spinner {
         label: Option<String>,
@@ -458,33 +1061,11 @@ pub enum WidgetKind {
     /// Animated pastel shimmer placeholder (`skeleton { w: 180, h: 14, radius: 7 }`).
     Skeleton,
     /// Numeric stepper with `-` / `+` buttons and direct keyboard input (`stepper(app.val)`).
-    Stepper {
-        label: Option<String>,
-        value: f32,
-        min: f32,
-        max: f32,
-        step: f32,
-        suffix: Option<String>,
-        editing_text: Option<String>,
-    },
+    Stepper(Box<StepperState>),
     /// Multiline editable text area (`textarea(app.notes)`).
-    TextArea {
-        value: String,
-        placeholder: String,
-        cursor: usize,
-        select_all: bool,
-        scroll_y: f32,
-    },
+    TextArea(Box<TextAreaState>),
     /// Searchable, keyboard-navigable dropdown select (`select(app.val) { options: app.opts }`).
-    Select {
-        value: String,
-        placeholder: String,
-        options: Vec<SelectOption>,
-        searchable: bool,
-        open: bool,
-        query: String,
-        highlighted: usize,
-    },
+    Select(Box<SelectState>),
     /// Anchored floating popover container (`popover { open: app.open, placement: "bottom" }`).
     Popover {
         open: bool,
@@ -492,26 +1073,11 @@ pub enum WidgetKind {
         width: f32,
     },
     /// Floating action / right-click context menu (`context_menu { open: app.ctx_open, items: ... }`).
-    ContextMenu {
-        open: bool,
-        items: Vec<MenuItem>,
-        anchor_pos: Option<Point>,
-        highlighted: usize,
-    },
+    ContextMenu(Box<ContextMenuState>),
     /// Slide-in side or bottom drawer (`drawer { open: app.drawer_open, side: "right", title: "..." }`).
-    Drawer {
-        open: bool,
-        side: String,
-        title: Option<String>,
-        panel_size: f32,
-    },
+    Drawer(Box<DrawerState>),
     /// Centered modal dialog (`dialog { open: app.dialog_open, title: "..." }`).
-    Dialog {
-        open: bool,
-        title: Option<String>,
-        panel_w: f32,
-        panel_h: Option<f32>,
-    },
+    Dialog(Box<DialogState>),
     /// Drag-resizable 2-child split container (`split_pane { direction: "horizontal", ratio: 0.28 }`).
     SplitPane {
         vertical: bool,
@@ -519,130 +1085,119 @@ pub enum WidgetKind {
         min_first: f32,
         min_second: f32,
     },
+    /// Reusable docking container supporting tabbable groups, drag-to-split preview, and tab reordering.
+    DockSpace(Box<crate::dock::DockSpaceState>),
+    /// Dual-thumb numeric range selector (`range_slider`).
+    RangeSlider(Box<RangeSliderState>),
+    /// Popover-backed calendar date selector (`date_picker`).
+    DatePicker(Box<DatePickerState>),
+    /// Popover-backed hour/minute time selector (`time_picker`).
+    TimePicker(Box<TimePickerState>),
+    /// Searchable multi-select / tag combobox with inline removable chips (`multi_select`/`tag_input`).
+    MultiSelect(Box<MultiSelectState>),
+    /// Circular HSL/HSV hue wheel + inner SV picker (`color_wheel`).
+    ColorWheel(Box<ColorWheelState>),
+    /// Numeric input supporting units and inline arithmetic expressions (`unit_input`/`expr_input`).
+    UnitInput(Box<UnitInputState>),
+    /// Keyboard shortcut recorder displaying formatted keycap badges (`hotkey_input`).
+    HotkeyInput(Box<HotkeyInputState>),
+    /// Composite search bar with clear button, clickable filter chips, and match count (`search_filter_bar`).
+    SearchFilterBar(Box<SearchFilterBarState>),
+    /// Standalone non-blocking declarative rich tooltip / hover card (`tooltip`/`hover_card`).
+    TooltipCard(Box<TooltipCardState>),
+    /// Confirmation modal dialog (`alert_dialog`).
+    AlertDialog(Box<AlertDialogState>),
+    /// Stacked toast notifications manager (`notification_stack`).
+    NotificationStack(Box<NotificationStackState>),
+    /// Primary action + expandable inline/overlay dropdown panel (`split_dropdown_panel`).
+    SplitDropdownPanel(Box<SplitDropdownPanelState>),
+    /// Edge-docked resizable collapsible tool panel (`drawer_panel`/`collapsible_panel`).
+    DrawerPanel(Box<DrawerPanelState>),
+    /// Draggable, resizable, minimizable floating mini window (`floating_panel`).
+    FloatingPanel(Box<FloatingPanelState>),
+    /// Cursor-anchored circular quick-action menu (`radial_menu`/`pie_menu`).
+    RadialMenu(Box<RadialMenuState>),
+    /// General-purpose drag-and-drop target wired to Phase 1 `DragDrop` (`drop_zone`).
+    DropZone(Box<DropZoneState>),
+    /// Dual-mode breadcrumb / editable path input (`path_bar`).
+    PathBar(Box<PathBarState>),
+    /// Compact page navigation bar (`pagination`).
+    Pagination(Box<PaginationState>),
+    /// Multi-step progress indicator (`wizard_steps`).
+    WizardSteps(Box<WizardStepsState>),
+    /// Virtualized card/thumbnail grid backed by `VirtualWindow` + marquee selection (`virtual_grid`).
+    VirtualGrid(Box<VirtualGridState>),
+    /// Domain-agnostic 2D cubic Bezier/easing curve editor (`curve_editor`).
+    CurveEditor(Box<CurveEditorState>),
+    /// Lightweight GPU-rendered line/area/bar sparkline (`sparkline`/`mini_chart`).
+    Sparkline(Box<SparklineState>),
+    /// Reusable pan/zoom node & Bezier wire graph canvas (`node_graph`).
+    NodeGraph(Box<NodeGraphState>),
+    /// Virtualized undo/redo history step list (`history_list`).
+    HistoryList(Box<HistoryListState>),
     /// Expandable/collapsible file or hierarchy tree (`tree_view(app.sel) { items: app.nodes }`).
-    TreeView {
-        selected: String,
-        items: Vec<TreeItem>,
-        scroll_y: f32,
-    },
+    TreeView(Box<TreeViewState>),
     /// Clickable path bar (`breadcrumb { items: app.crumbs }`).
     Breadcrumb {
         items: Vec<CrumbItem>,
     },
     /// Sortable, scrollable, multi-selectable data table (`table { columns: ..., rows: ... }`).
-    Table {
-        columns: Vec<TableColumn>,
-        rows: Vec<TableRow>,
-        sort_by: Option<String>,
-        sort_asc: bool,
-        multi_select: bool,
-        scroll_y: f32,
-    },
+    Table(Box<TableState>),
     /// Closable IDE/browser tab strip (`tabs(app.active) { items: app.tabs }`).
-    Tabs {
-        active_id: String,
-        items: Vec<TabItem>,
-        addable: bool,
-    },
+    Tabs(Box<TabsState>),
     /// Ctrl+K fuzzy-searchable modal command launcher (`command_palette { open: app.cmd_open }`).
-    CommandPalette {
-        open: bool,
-        placeholder: String,
-        items: Vec<CommandItem>,
-        query: String,
-        highlighted: usize,
-    },
+    CommandPalette(Box<CommandPaletteState>),
     /// Line-numbered monospace code viewer/editor with pastel syntax highlighting.
-    CodeView {
-        value: String,
-        language: String,
-        active_line: usize,
-        cursor: usize,
-        editable: bool,
-        scroll_y: f32,
-    },
+    CodeView(Box<CodeViewState>),
     /// Pastel/HSV 2D color picker with hue bar, alpha bar, hex readout, and swatch palette.
-    ColorPicker {
-        color: Color,
-        h: f32,
-        s: f32,
-        v: f32,
-        a: f32,
-        swatches: Vec<Color>,
-    },
+    ColorPicker(Box<ColorPickerState>),
     /// Drag-to-scrub numeric inspector control (`scrub(app.val)`).
-    Scrub {
-        label: Option<String>,
-        value: f32,
-        min: f32,
-        max: f32,
-        step: f32,
-        suffix: Option<String>,
-    },
+    Scrub(Box<ScrubState>),
     /// Drag-to-scrub 2D vector inspector control (`vec2(app.uv)`).
-    Vec2Input {
-        label: Option<String>,
-        values: [f32; 2],
-        step: f32,
-        suffix: Option<String>,
-    },
+    Vec2Input(Box<Vec2InputState>),
     /// Drag-to-scrub 3D vector inspector control (`vec3(app.pos)`).
-    Vec3Input {
-        label: Option<String>,
-        values: [f32; 3],
-        step: f32,
-        suffix: Option<String>,
-    },
+    Vec3Input(Box<Vec3InputState>),
     /// Layer / scene hierarchy list with visibility, lock, opacity, and reorder buttons.
-    LayerList {
-        selected: String,
-        items: Vec<LayerItem>,
-        scroll_y: f32,
-    },
+    LayerList(Box<LayerListState>),
     /// Collapsible inspector section (`property_grid("Transform") { ... }`).
-    PropertyGrid {
-        title: String,
-        icon: Option<String>,
-        expanded: bool,
-    },
+    PropertyGrid(Box<PropertyGridState>),
     /// Keyframe timeline with scrubbable playhead, transport controls, and spring/curve preview.
-    Timeline {
-        frame: f32,
-        duration: f32,
-        playing: bool,
-        tracks: Vec<TimelineTrack>,
-    },
+    Timeline(Box<TimelineState>),
     /// Vertical or horizontal creative tool palette (`toolbar(app.tool)`).
-    Toolbar {
-        active_id: String,
-        vertical: bool,
-        items: Vec<ToolItem>,
-    },
+    Toolbar(Box<ToolbarState>),
     /// Filterable engine/studio console log panel (`console { items: app.logs }`).
-    Console {
-        items: Vec<LogEntry>,
-        filter: String,
-        scroll_y: f32,
+    Console(Box<ConsoleState>),
+    /// GNOME Libadwaita grouped preference card (`boxed_list("Appearance") { ... }`).
+    BoxedList {
+        title: Option<String>,
     },
+    /// GNOME ActionRow / ButtonRow clickable preference row (`action_row("Title") { ... }`).
+    ActionRow(Box<ActionRowState>),
+    /// GNOME SwitchRow full-row toggle with jelly spring (`switch_row("Title") { checked: ... }`).
+    SwitchRow(Box<SwitchRowState>),
+    /// KDE HIG PlaceholderMessage empty state (`empty_state("No items") { ... }`).
+    EmptyState(Box<EmptyStateData>),
+    /// KDE / One UI floating frosted toast with optional Undo action (`toast("Deleted") { ... }`).
+    Toast(Box<ToastState>),
+    /// Windows Fluent 0px-touching-edge primary + dropdown split button (`split_button("Run")`).
+    SplitButton(Box<SplitButtonState>),
+    /// Fluent NavigationView / Apple Sidebar with spring-gliding active pill (`nav_rail(app.tab)`).
+    NavRail(Box<NavRailState>),
+    /// W3C ARIA APG smooth spring-height collapsible section (`accordion("Details") { ... }`).
+    Accordion(Box<AccordionState>),
+    /// Matte pastel circular avatar with initials & optional status dot (`avatar("KA")`).
+    Avatar(Box<AvatarState>),
+    /// Native desktop horizontal top menu bar (`menu_bar { items: ... }`).
+    MenuBar(Box<MenuBarState>),
     /// Open extension point for user-registered Rust widgets (`WidgetRegistry`).
     Custom {
         name: String,
         widget: Box<dyn CustomWidget>,
     },
     /// Declarative conditional branch (`if(cond) { ... } else { ... }`).
-    IfBranch {
-        condition: Expr,
-        then_ast: Vec<Item>,
-        else_ast: Vec<Item>,
-        current_branch: Option<bool>,
-    },
+    IfBranch(Box<IfBranchState>),
     /// Declarative list repeater (`each([var in] list) { ... }`).
-    EachRepeater {
-        binding: String,
-        iterable: Expr,
-        template: Vec<Item>,
-        last_items: Vec<HashMap<String, UiValue>>,
-    },
+    EachRepeater(Box<EachRepeaterState>),
 }
 
 /// A persistent node inside `UiTree`.
@@ -670,6 +1225,15 @@ pub struct UiNode {
     pub on_sort: Option<Expr>,
     pub on_add: Option<Expr>,
     pub on_context_menu: Option<Expr>,
+    pub on_drop: Option<Expr>,
+    pub on_clear: Option<Expr>,
+    pub on_confirm: Option<Expr>,
+    pub on_cancel: Option<Expr>,
+    pub on_move: Option<Expr>,
+    pub on_resize: Option<Expr>,
+    pub on_connect: Option<Expr>,
+    pub on_disconnect: Option<Expr>,
+    pub drop_accept: Option<String>,
     pub bindings: Vec<PropBinding>,
     /// Tracks properties explicitly set by the `.tess` author so theme switches NEVER clobber them.
     pub explicit_props: HashSet<String>,
@@ -691,34 +1255,64 @@ impl UiNode {
             return false;
         }
         match &self.widget {
-            WidgetKind::Button { .. }
+            WidgetKind::Button(_)
             | WidgetKind::IconButton { .. }
             | WidgetKind::Toggle { .. }
             | WidgetKind::Checkbox { .. }
             | WidgetKind::Radio { .. }
-            | WidgetKind::Slider { .. }
-            | WidgetKind::TextInput { .. }
-            | WidgetKind::TextArea { .. }
-            | WidgetKind::Stepper { .. }
-            | WidgetKind::Select { .. }
-            | WidgetKind::Chip { .. }
+            | WidgetKind::Slider(_)
+            | WidgetKind::TextInput(_)
+            | WidgetKind::TextArea(_)
+            | WidgetKind::Stepper(_)
+            | WidgetKind::Select(_)
+            | WidgetKind::Chip(_)
             | WidgetKind::Swatch { .. }
             | WidgetKind::SplitPane { .. }
-            | WidgetKind::TreeView { .. }
+            | WidgetKind::DockSpace(_)
+            | WidgetKind::RangeSlider(_)
+            | WidgetKind::DatePicker(_)
+            | WidgetKind::TimePicker(_)
+            | WidgetKind::MultiSelect(_)
+            | WidgetKind::ColorWheel(_)
+            | WidgetKind::UnitInput(_)
+            | WidgetKind::HotkeyInput(_)
+            | WidgetKind::SearchFilterBar(_)
+            | WidgetKind::SplitDropdownPanel(_)
+            | WidgetKind::DrawerPanel(_)
+            | WidgetKind::FloatingPanel(_)
+            | WidgetKind::DropZone(_)
+            | WidgetKind::PathBar(_)
+            | WidgetKind::Pagination(_)
+            | WidgetKind::WizardSteps(_)
+            | WidgetKind::VirtualGrid(_)
+            | WidgetKind::CurveEditor(_)
+            | WidgetKind::NodeGraph(_)
+            | WidgetKind::HistoryList(_)
+            | WidgetKind::TreeView(_)
             | WidgetKind::Breadcrumb { .. }
-            | WidgetKind::Table { .. }
-            | WidgetKind::Tabs { .. }
-            | WidgetKind::CodeView { .. }
-            | WidgetKind::ColorPicker { .. }
-            | WidgetKind::Scrub { .. }
-            | WidgetKind::Vec2Input { .. }
-            | WidgetKind::Vec3Input { .. }
-            | WidgetKind::LayerList { .. }
-            | WidgetKind::PropertyGrid { .. }
-            | WidgetKind::Timeline { .. }
-            | WidgetKind::Toolbar { .. }
-            | WidgetKind::Console { .. } => true,
-            WidgetKind::Callout { dismissible, .. } => *dismissible || self.on_click.is_some(),
+            | WidgetKind::Table(_)
+            | WidgetKind::Tabs(_)
+            | WidgetKind::CodeView(_)
+            | WidgetKind::ColorPicker(_)
+            | WidgetKind::Scrub(_)
+            | WidgetKind::Vec2Input(_)
+            | WidgetKind::Vec3Input(_)
+            | WidgetKind::LayerList(_)
+            | WidgetKind::PropertyGrid(_)
+            | WidgetKind::Timeline(_)
+            | WidgetKind::Toolbar(_)
+            | WidgetKind::Console(_)
+            | WidgetKind::ActionRow(_)
+            | WidgetKind::SwitchRow(_)
+            | WidgetKind::SplitButton(_)
+            | WidgetKind::NavRail(_)
+            | WidgetKind::Accordion(_)
+            | WidgetKind::MenuBar(_) => true,
+            WidgetKind::EmptyState(s) => {
+                s.action_label.is_some() || self.on_click.is_some()
+            }
+            WidgetKind::Toast(s) => s.open,
+            WidgetKind::Callout(s) => s.dismissible || self.on_click.is_some(),
             WidgetKind::Custom { widget, .. } => widget.is_interactive(),
             _ => {
                 self.on_click.is_some()
@@ -734,20 +1328,41 @@ impl UiNode {
             return false;
         }
         match &self.widget {
-            WidgetKind::TextInput { .. }
-            | WidgetKind::TextArea { .. }
-            | WidgetKind::Button { .. }
+            WidgetKind::TextInput(_)
+            | WidgetKind::TextArea(_)
+            | WidgetKind::Button(_)
             | WidgetKind::IconButton { .. }
             | WidgetKind::Toggle { .. }
             | WidgetKind::Checkbox { .. }
             | WidgetKind::Radio { .. }
-            | WidgetKind::Slider { .. }
-            | WidgetKind::Stepper { .. }
-            | WidgetKind::Select { .. }
-            | WidgetKind::Chip { .. }
-            | WidgetKind::TreeView { .. }
-            | WidgetKind::Table { .. }
-            | WidgetKind::CodeView { .. } => true,
+            | WidgetKind::Slider(_)
+            | WidgetKind::Stepper(_)
+            | WidgetKind::Select(_)
+            | WidgetKind::Chip(_)
+            | WidgetKind::TreeView(_)
+            | WidgetKind::Table(_)
+            | WidgetKind::CodeView(_)
+            | WidgetKind::ActionRow(_)
+            | WidgetKind::SwitchRow(_)
+            | WidgetKind::SplitButton(_)
+            | WidgetKind::NavRail(_)
+            | WidgetKind::Tabs(_)
+            | WidgetKind::MenuBar(_)
+            | WidgetKind::RangeSlider(_)
+            | WidgetKind::DatePicker(_)
+            | WidgetKind::TimePicker(_)
+            | WidgetKind::MultiSelect(_)
+            | WidgetKind::UnitInput(_)
+            | WidgetKind::HotkeyInput(_)
+            | WidgetKind::SearchFilterBar(_)
+            | WidgetKind::SplitDropdownPanel(_)
+            | WidgetKind::PathBar(_)
+            | WidgetKind::Pagination(_)
+            | WidgetKind::WizardSteps(_)
+            | WidgetKind::VirtualGrid(_)
+            | WidgetKind::NodeGraph(_)
+            | WidgetKind::HistoryList(_)
+            | WidgetKind::Accordion(_) => true,
             WidgetKind::Custom { widget, .. } => widget.is_focusable(),
             _ => self.on_click.is_some(),
         }
@@ -756,7 +1371,7 @@ impl UiNode {
     pub fn is_transparent_container(&self) -> bool {
         matches!(
             self.widget,
-            WidgetKind::IfBranch { .. } | WidgetKind::EachRepeater { .. }
+            WidgetKind::IfBranch(_) | WidgetKind::EachRepeater(_)
         )
     }
 
@@ -779,10 +1394,10 @@ impl UiNode {
             || self.style.active_style.color.is_some()
             || matches!(
                 self.widget,
-                WidgetKind::TextInput { .. }
-                    | WidgetKind::TextArea { .. }
-                    | WidgetKind::Stepper { .. }
-                    | WidgetKind::Select { .. }
+                WidgetKind::TextInput(_)
+                    | WidgetKind::TextArea(_)
+                    | WidgetKind::Stepper(_)
+                    | WidgetKind::Select(_)
             )
     }
 
@@ -960,21 +1575,34 @@ impl UiTree {
             .is_some_and(|pn| matches!(pn.widget, WidgetKind::Segmented));
 
         let control_anim = match &widget {
-            WidgetKind::Slider { .. } | WidgetKind::Progress { .. } => ControlAnim::scalar(),
-            WidgetKind::Toggle { .. } | WidgetKind::Checkbox { .. } | WidgetKind::Radio { .. } => {
-                ControlAnim::boolean()
-            }
-            WidgetKind::Segmented | WidgetKind::Tabs { .. } | WidgetKind::Toolbar { .. } => {
-                ControlAnim::segmented()
-            }
-            WidgetKind::LayerList { .. } => ControlAnim::layer_order(),
+            WidgetKind::Slider(_) | WidgetKind::Progress(_) => ControlAnim::scalar(),
+            WidgetKind::RangeSlider(_) => ControlAnim::range_scalar(),
+            WidgetKind::Toggle { .. }
+            | WidgetKind::Checkbox { .. }
+            | WidgetKind::Radio { .. }
+            | WidgetKind::SwitchRow(_) => ControlAnim::boolean(),
+            WidgetKind::NavRail(_) => ControlAnim::nav_rail(),
+            WidgetKind::Segmented
+            | WidgetKind::Tabs(_)
+            | WidgetKind::Toolbar(_) => ControlAnim::segmented(),
+            WidgetKind::LayerList(_) => ControlAnim::layer_order(),
             WidgetKind::Scroll => ControlAnim::scroll(),
-            WidgetKind::Select { .. }
+            WidgetKind::Select(_)
+            | WidgetKind::DatePicker(_)
+            | WidgetKind::TimePicker(_)
+            | WidgetKind::MultiSelect(_)
+            | WidgetKind::TooltipCard(_)
+            | WidgetKind::AlertDialog(_)
+            | WidgetKind::SplitDropdownPanel(_)
+            | WidgetKind::RadialMenu(_)
             | WidgetKind::Popover { .. }
-            | WidgetKind::ContextMenu { .. }
-            | WidgetKind::Drawer { .. }
-            | WidgetKind::Dialog { .. }
-            | WidgetKind::CommandPalette { .. } => ControlAnim::overlay(),
+            | WidgetKind::ContextMenu(_)
+            | WidgetKind::Drawer(_)
+            | WidgetKind::Dialog(_)
+            | WidgetKind::CommandPalette(_)
+            | WidgetKind::Toast(_) => ControlAnim::overlay(),
+            WidgetKind::Accordion(_) => ControlAnim::smooth_height(),
+            WidgetKind::DrawerPanel(s) => ControlAnim::panel_size(if s.collapsed { 40.0 } else { s.size }),
             _ if layout.scrollable => ControlAnim::scroll(),
             _ if layout.smooth_h => ControlAnim::smooth_height(),
             _ => ControlAnim::None,
@@ -1011,6 +1639,15 @@ impl UiTree {
             on_sort: None,
             on_add: None,
             on_context_menu: None,
+            on_drop: None,
+            on_clear: None,
+            on_confirm: None,
+            on_cancel: None,
+            on_move: None,
+            on_resize: None,
+            on_connect: None,
+            on_disconnect: None,
+            drop_accept: None,
             bindings: Vec::new(),
             explicit_props: HashSet::new(),
             scope,

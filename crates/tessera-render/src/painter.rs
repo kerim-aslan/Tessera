@@ -32,6 +32,7 @@ pub(crate) enum DrawCommand {
 /// Recorded sequence of GPU draw commands for a single frame.
 pub struct DrawList {
     pub(crate) clear_color: Color,
+    pub(crate) cursor_phys: [f32; 2],
     pub(crate) commands: Vec<DrawCommand>,
 }
 
@@ -45,12 +46,17 @@ impl DrawList {
     pub fn new() -> Self {
         Self {
             clear_color: Color::BLACK,
+            cursor_phys: [-10000.0, -10000.0],
             commands: Vec::with_capacity(512),
         }
     }
 
     pub fn clear_commands(&mut self) {
         self.commands.clear();
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.commands.is_empty()
     }
 }
 
@@ -75,6 +81,7 @@ impl<'a> Painter<'a> {
         time: f32,
     ) -> Self {
         list.clear_commands();
+        list.cursor_phys = [cursor_logical.x * scale, cursor_logical.y * scale];
         fonts.prepare_for_frame();
         Self {
             list,
@@ -125,6 +132,8 @@ impl<'a> Painter<'a> {
             radius: CornerRadius::ZERO,
             grain: 0.0,
             highlight: 0.0,
+            reveal_alpha: 0.0,
+            reveal_radius: 140.0,
         }
     }
 
@@ -384,6 +393,8 @@ pub struct QuadBuilder<'p, 'a> {
     radius: CornerRadius,
     grain: f32,
     highlight: f32,
+    reveal_alpha: f32,
+    reveal_radius: f32,
 }
 
 impl<'p, 'a> QuadBuilder<'p, 'a> {
@@ -421,6 +432,13 @@ impl<'p, 'a> QuadBuilder<'p, 'a> {
         self
     }
 
+    /// Enables opt-in pointer-following radial reveal light (OFF by default).
+    pub fn reveal_light(mut self, alpha: f32, radius_logical: f32) -> Self {
+        self.reveal_alpha = alpha.clamp(0.0, 0.35);
+        self.reveal_radius = radius_logical.max(40.0);
+        self
+    }
+
     pub fn draw(self) {
         let scale = self.painter.scale;
         let inst = QuadInstance {
@@ -431,7 +449,12 @@ impl<'p, 'a> QuadBuilder<'p, 'a> {
             border_color: self.border.color.to_linear_array(),
             radii: self.radius.scale(scale).to_array(),
             params: [self.border.width * scale, self.gradient_angle, 0.0, self.grain],
-            effects: [self.highlight, 0.0, 0.0, 0.0],
+            effects: [
+                self.highlight,
+                self.reveal_alpha,
+                self.reveal_radius * scale,
+                0.0,
+            ],
         };
         self.painter.list.commands.push(DrawCommand::Quad(inst));
     }

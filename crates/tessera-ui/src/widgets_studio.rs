@@ -469,11 +469,10 @@ pub fn layer_list_hit_test(
     if !rect.contains(pos) {
         return None;
     }
-    let idx = (((pos.y - (rect.y + 4.0) + scroll_y) / LAYER_ROW_H).floor()) as isize;
-    if idx < 0 || (idx as usize) >= items.len() {
-        return None;
-    }
-    let item = &items[idx as usize];
+    let vw = crate::virtual_scroll::VirtualWindow::new(items.len(), LAYER_ROW_H, rect.height, scroll_y)
+        .with_padding(4.0, 4.0);
+    let idx = vw.hit_index(pos.y - rect.y)?;
+    let item = &items[idx];
     let right = rect.right() - 6.0;
     if pos.x >= right - 22.0 {
         return Some(LayerHit::MoveDown(item.id.clone()));
@@ -507,11 +506,15 @@ pub fn draw_layer_list(
     let p = &theme.palette;
     painter.push_clip(rect);
 
-    // Build draw order: settled/background rows first, actively-gliding & selected rows last on top!
-    let mut order: Vec<(usize, f32, bool)> = items
-        .iter()
-        .enumerate()
-        .map(|(idx, item)| {
+    let vr = crate::virtual_scroll::VirtualWindow::new(items.len(), LAYER_ROW_H, rect.height, scroll_y)
+        .with_padding(4.0, 4.0)
+        .compute();
+    // Build draw order over ONLY the visible slice: settled rows first, moving/selected on top!
+    let mut order: Vec<(usize, f32, bool)> = vr
+        .range
+        .clone()
+        .map(|idx| {
+            let item = &items[idx];
             let target_y = idx as f32 * LAYER_ROW_H;
             let (vis_y, is_moving) = row_springs
                 .and_then(|m| m.get(&item.id))
@@ -1366,15 +1369,22 @@ pub fn draw_console(
     let clr_r = Rect::new(inner.right() - 68.0, inner.y + 5.0, 60.0, 21.0);
     painter.text_centered("Temizle", clr_r, 10.8, p.text_muted.mul_alpha(alpha), FontKind::Regular);
 
-    let body = Rect::new(inner.x, inner.y + bar_h + 1.0, inner.width, (inner.height - bar_h - 1.0).max(0.0));
+    let body = Rect::new(inner.x, inner.y + bar_h + 1.0, inner.width, (inner.height - bar_h - 6.0).max(0.0));
     painter.push_clip(body);
-    let mut y = body.y + 4.0 - scroll_y;
-    for entry in items {
+    let filtered: Vec<&LogEntry> = items
+        .iter()
+        .filter(|entry| {
+            let lvl = entry.level.as_str();
+            filter.is_empty() || filter == "all" || lvl == filter
+        })
+        .collect();
+    let vr = crate::virtual_scroll::VirtualWindow::new(filtered.len(), LOG_ROW_H, body.height, scroll_y)
+        .with_padding(4.0, 8.0)
+        .compute();
+    for (idx, y) in vr.visible_rows(body.y + 4.0) {
+        let entry = filtered[idx];
         let lvl = entry.level.as_str();
-        if !filter.is_empty() && filter != "all" && lvl != filter {
-            continue;
-        }
-        if y + LOG_ROW_H >= body.y - 2.0 && y <= body.bottom() + 2.0 {
+        {
             let (badge_lbl, col) = match lvl {
                 "warn" | "warning" => ("WARN", p.warning),
                 "error" | "err" => ("ERR", p.danger),
@@ -1416,7 +1426,6 @@ pub fn draw_console(
                 FontKind::Mono,
             );
         }
-        y += LOG_ROW_H;
     }
     painter.pop_clip();
     painter.pop_clip();

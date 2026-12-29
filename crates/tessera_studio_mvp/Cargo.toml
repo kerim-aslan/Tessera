@@ -1,0 +1,8 @@
+[package]
+name = "tessera-studio"
+version = "0.1.0"
+edition = "2021"
+
+# Workspace içine eklerseniz `path = "../tessera"` yolunu kendi düzeninize göre güncelleyin.
+[dependencies]
+tessera = { path = "../tessera" }

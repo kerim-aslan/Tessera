@@ -21,12 +21,13 @@ pub mod prelude {
         PointerEvent, Rect, Shadow, Size, TextMeasurer, TextMetrics,
     };
     pub use tessera_render::{DrawList, Painter, Renderer, ShaderId, ShaderParams, TextureId};
-    pub use tessera_theme::Theme;
+    pub use tessera_theme::{Density, ElevationLevel, MaterialKind, Theme, ThemeColorSource};
     pub use tessera_ui::{
-        ActionEvent, Bindings, CustomWidget, HitRegionSnapshot, NodeId, TessRuntime, UiNode,
-        UiTree, UiValue, WidgetKind,
+        ActionEvent, Bindings, CustomWidget, HitRegionSnapshot, NavItem, NodeId, TessRuntime,
+        UiNode, UiTree, UiValue, WidgetKind,
     };
     pub use tessera_window::{
-        ChromeMode, NativeBorder, SystemBackdrop, WindowConfig, WindowController, WindowCorners,
+        query_system_appearance, ChromeMode, NativeBorder, SystemAppearance, SystemBackdrop,
+        WindowConfig, WindowController, WindowCorners,
     };
 }

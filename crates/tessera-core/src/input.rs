@@ -1,5 +1,7 @@
 //! Input events and window non-client hit-testing regions.
 
+use std::path::PathBuf;
+
 use crate::Point;
 
 /// Defines how Windows treats a point inside a custom-chrome window (`WM_NCHITTEST`).
@@ -75,8 +77,16 @@ pub enum CursorIcon {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImeEvent {
-    Preedit(String),
+    Preedit(String, Option<(usize, usize)>),
     Commit(String),
+}
+
+/// Operating system external file drag-and-drop event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileDropEvent {
+    Hovered(PathBuf),
+    Dropped(PathBuf),
+    Cancelled,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

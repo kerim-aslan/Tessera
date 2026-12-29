@@ -4,10 +4,14 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use tessera_core::{
-    ImeEvent, Key, KeyState, Modifiers, MouseButton, Point, PointerEvent, Size, TextMeasurer,
+    FileDropEvent, ImeEvent, Key, KeyState, Modifiers, MouseButton, Point, PointerEvent, Size,
+    TextMeasurer,
 };
 use tessera_render::{DrawList, FontAtlas, Painter, Renderer};
-use tessera_window::{ChromeMode, SystemBackdrop, WindowConfig, WindowController};
+use tessera_window::{
+    query_system_appearance, ChromeMode, SystemAppearance, SystemBackdrop, WindowConfig,
+    WindowController,
+};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, Ime, MouseButton as WinitButton, MouseScrollDelta, WindowEvent};
@@ -26,7 +30,23 @@ pub struct FrameContext<'a> {
     pub modifiers: Modifiers,
     pub focused: bool,
     pub maximized: bool,
+    pub system_appearance: SystemAppearance,
+    pub system_appearance_changed: bool,
     pub should_close: bool,
+    radial_transition_request: Option<(Point, f32)>,
+}
+
+impl FrameContext<'_> {
+    /// Requests a GPU circular radial reveal transition (420ms, matching the design spec)
+    /// expanding from `origin` in logical window coordinates.
+    pub fn start_radial_transition(&mut self, origin: Point) {
+        self.radial_transition_request = Some((origin, 0.42));
+    }
+
+    /// Requests a GPU circular radial reveal transition with a custom duration in seconds.
+    pub fn start_radial_transition_with_duration(&mut self, origin: Point, duration: f32) {
+        self.radial_transition_request = Some((origin, duration.max(0.05)));
+    }
 }
 
 /// Core trait implemented by Tessera applications.
@@ -44,6 +64,24 @@ pub trait TesseraApp {
 
     /// Called for IME composition / commit events (accented & CJK input).
     fn on_ime(&mut self, _event: ImeEvent, _window: &WindowController) {}
+
+    /// Called for OS external file drag-and-drop events (`HoveredFile`, `DroppedFile`, `Cancelled`).
+    fn on_file_drop(&mut self, _event: FileDropEvent, _window: &WindowController) {}
+
+    /// Optional AccessKit UI Automation action handler (when built with `--features accesskit`).
+    #[cfg(feature = "accesskit")]
+    fn on_accesskit_action(
+        &mut self,
+        _request: accesskit::ActionRequest,
+        _window: &WindowController,
+    ) {
+    }
+
+    /// Optional AccessKit tree update source called after each render (when built with `--features accesskit`).
+    #[cfg(feature = "accesskit")]
+    fn take_accesskit_update(&mut self, _scale: f64) -> Option<accesskit::TreeUpdate> {
+        None
+    }
 
     /// Advance animations and app state. Return `true` to request continuous frames.
     fn update(&mut self, _ctx: &mut FrameContext<'_>) -> bool {
@@ -80,6 +118,9 @@ struct Runner<A: TesseraApp> {
     modifiers: Modifiers,
     focused: bool,
     continuous_redraw: bool,
+    system_appearance: SystemAppearance,
+    last_appearance_ver: u64,
+    pending_appearance_change: bool,
 }
 
 impl<A: TesseraApp> ApplicationHandler for Runner<A> {
@@ -145,7 +186,10 @@ impl<A: TesseraApp> ApplicationHandler for Runner<A> {
             modifiers: self.modifiers,
             focused: self.focused,
             maximized: controller.is_maximized(),
+            system_appearance: self.system_appearance,
+            system_appearance_changed: false,
             should_close: false,
+            radial_transition_request: None,
         };
         renderer.set_transparent(controller.needs_transparent_surface());
         self.continuous_redraw = self.app.update_with_measurer(&mut init_ctx, &renderer.fonts);
@@ -222,6 +266,10 @@ impl<A: TesseraApp> ApplicationHandler for Runner<A> {
                 self.focused = focused;
                 controller.request_redraw();
             }
+            WindowEvent::ThemeChanged(_) => {
+                self.pending_appearance_change = true;
+                controller.request_redraw();
+            }
             WindowEvent::ModifiersChanged(new_mods) => {
                 let st = new_mods.state();
                 self.modifiers = Modifiers {
@@ -232,9 +280,21 @@ impl<A: TesseraApp> ApplicationHandler for Runner<A> {
                 };
                 self.app.on_modifiers(self.modifiers, controller);
             }
+            WindowEvent::HoveredFile(path) => {
+                self.app.on_file_drop(FileDropEvent::Hovered(path), controller);
+                controller.request_redraw();
+            }
+            WindowEvent::DroppedFile(path) => {
+                self.app.on_file_drop(FileDropEvent::Dropped(path), controller);
+                controller.request_redraw();
+            }
+            WindowEvent::HoveredFileCancelled => {
+                self.app.on_file_drop(FileDropEvent::Cancelled, controller);
+                controller.request_redraw();
+            }
             WindowEvent::Ime(ime) => match ime {
-                Ime::Preedit(text, _) => {
-                    self.app.on_ime(ImeEvent::Preedit(text), controller);
+                Ime::Preedit(text, cursor) => {
+                    self.app.on_ime(ImeEvent::Preedit(text, cursor), controller);
                     controller.request_redraw();
                 }
                 Ime::Commit(text) => {
@@ -324,6 +384,22 @@ impl<A: TesseraApp> ApplicationHandler for Runner<A> {
                 self.last_frame = now;
                 let time = (now - self.start_time).as_secs_f32();
 
+                let app_ver = controller.appearance_version();
+                let mut appearance_changed = self.pending_appearance_change;
+                self.pending_appearance_change = false;
+                if app_ver != self.last_appearance_ver {
+                    self.last_appearance_ver = app_ver;
+                    appearance_changed = true;
+                }
+                if appearance_changed {
+                    let next_app = controller.system_appearance();
+                    if next_app != self.system_appearance {
+                        self.system_appearance = next_app;
+                    } else {
+                        appearance_changed = false;
+                    }
+                }
+
                 let mut ctx = FrameContext {
                     window: controller,
                     size: controller.logical_size(),
@@ -334,7 +410,10 @@ impl<A: TesseraApp> ApplicationHandler for Runner<A> {
                     modifiers: self.modifiers,
                     focused: self.focused,
                     maximized: controller.is_maximized(),
+                    system_appearance: self.system_appearance,
+                    system_appearance_changed: appearance_changed,
                     should_close: false,
+                    radial_transition_request: None,
                 };
 
                 if let Some(renderer) = self.renderer.as_mut() {
@@ -348,6 +427,23 @@ impl<A: TesseraApp> ApplicationHandler for Runner<A> {
                         event_loop.exit();
                         return;
                     }
+
+                    // If the app requested a radial theme transition, snapshot the previous frame
+                    // right before clearing `self.draw_list` for the new frame.
+                    if let Some((origin, dur)) = ctx.radial_transition_request.take() {
+                        if !self.draw_list.is_empty() {
+                            renderer.begin_radial_transition(
+                                &self.draw_list,
+                                origin,
+                                dur,
+                                ctx.time,
+                                ctx.scale,
+                            );
+                        }
+                    }
+
+                    let radial_anim = renderer.step_radial_transition(ctx.dt);
+                    self.continuous_redraw |= radial_anim;
 
                     self.app.pre_render(&ctx, renderer);
                     let phys = renderer.surface_size();
@@ -400,6 +496,9 @@ pub fn run<A: TesseraApp>(config: WindowConfig, app: A) {
         modifiers: Modifiers::default(),
         focused: true,
         continuous_redraw: true,
+        system_appearance: query_system_appearance(),
+        last_appearance_ver: 0,
+        pending_appearance_change: false,
     };
 
     event_loop

@@ -1,0 +1,959 @@
+// Tessera Interactive Component Showcase (.tess)
+// Tests all Phase 1 core infrastructure and all 24 Phase 2 widgets in one live app.
+
+window("Tessera Component Showcase") {
+    theme: "system"
+    pastel_filter: true
+    bg: theme.surface_low
+    border: (app.win_border_w, theme.outline)
+    radius: app.win_radius
+
+    // =========================================================
+    // TOP HEADER (Draggable Title Bar + Theme + Density + Toast)
+    // =========================================================
+    row {
+        h: 48
+        bg: theme.surface_low
+        padding: (14, 0)
+        gap: 10
+        align: center
+        draggable: true
+
+        icon("logo") { w: 18, h: 18, color: theme.primary }
+        text("Tessera Component Showcase") { w: 220, size: 13.5, weight: bold, color: theme.on_surface }
+        badge(app.fps_label) {
+            dot: true
+            bg: theme.surface_high
+            color: theme.on_surface
+        }
+
+        spacer()
+
+        // Density Switcher (Compact / Regular / Spacious)
+        segmented {
+            h: 28
+            button("Compact") {
+                w: 72, h: 22, size: 11.0
+                active: app.density_id == 0
+                on_click: app.set_density(0)
+            }
+            button("Regular") {
+                w: 72, h: 22, size: 11.0
+                active: app.density_id == 1
+                on_click: app.set_density(1)
+            }
+            button("Spacious") {
+                w: 74, h: 22, size: 11.0
+                active: app.density_id == 2
+                on_click: app.set_density(2)
+            }
+        }
+
+        // Light / Dark Toggle (triggers GPU circular radial reveal transition)
+        button(app.mode_label) {
+            w: 74, h: 28, radius: 7, size: 11.5
+            variant: "outlined"
+            tooltip: "Toggle Light / Dark theme with radial reveal"
+            on_click: app.toggle_theme()
+        }
+
+        // Quick Toast Trigger
+        button("Toast") {
+            w: 66, h: 28, radius: 7, size: 11.5
+            variant: "tonal"
+            tooltip: "Trigger a sample Toast notification"
+            on_click: app.trigger_toast()
+        }
+
+        // Native Borderless Window Controls
+        row {
+            h: 48, gap: 2, align: center
+            icon_button("minimize") {
+                w: 30, h: 26, radius: 5, tooltip: "Minimize"
+                hover { bg: theme.state_hover, color: theme.on_surface }
+                on_click: app.win_minimize()
+            }
+            icon_button("maximize") {
+                w: 30, h: 26, radius: 5, tooltip: "Maximize / Restore"
+                window_button: maximize
+                hover { bg: theme.state_hover, color: theme.on_surface }
+                on_click: app.win_maximize()
+            }
+            icon_button("close") {
+                w: 30, h: 26, radius: 5, tooltip: "Close"
+                hover { bg: theme.danger, color: #FFFFFF }
+                on_click: app.win_close()
+            }
+        }
+    }
+
+    divider()
+
+    // =========================================================
+    // MAIN BODY (`stack`: Shell + Floating Overlays)
+    // =========================================================
+    stack {
+        grow: 1
+
+        row {
+            anchor: fill
+            bg: theme.surface_low
+            padding: (10, 10)
+            gap: 10
+
+            // Left NavRail (4 tabs)
+            nav_rail(app.active_tab) {
+                items: app.nav_items
+                collapsed: app.nav_collapsed
+                on_select: app.select_tab(value)
+                on_toggle: app.toggle_nav(value)
+            }
+
+            // Right Main Content Area + Bottom Event Console
+            col {
+                grow: 1
+                gap: 10
+
+                // Active Tab Page Scroll Container
+                scroll {
+                    grow: 1
+                    bg: theme.surface
+                    border: (1, theme.outline_subtle)
+                    radius: 12
+                    padding: (18, 16)
+                    gap: 14
+
+                    // -----------------------------------------------------
+                    // TAB 1 — FORM & INPUT (Batch A)
+                    // -----------------------------------------------------
+                    if(app.tab_form) {
+                        col {
+                            gap: 14
+
+                            row {
+                                align: center
+                                gap: 8
+                                text("Form, Input & Selection Controls (Batch A)") { size: 17, weight: bold, color: theme.on_surface }
+                                spacer()
+                                badge("7 widgets") { bg: theme.primary_dim, color: theme.primary }
+                            }
+
+                            // Range Slider Card
+                            col {
+                                bg: theme.surface_high
+                                border: (1, theme.outline_subtle)
+                                radius: 10
+                                padding: (14, 12)
+                                gap: 8
+
+                                row {
+                                    align: center
+                                    text("range_slider") { size: 12.5, weight: bold, color: theme.on_surface }
+                                    spacer()
+                                    text(app.range_readout) { size: 11.5, weight: mono, color: theme.primary }
+                                }
+                                range_slider {
+                                    min_val: app.range_min
+                                    max_val: app.range_max
+                                    min: 0
+                                    max: 100
+                                    step: 1
+                                    label: "Price / Threshold Range"
+                                    value_text: app.range_text
+                                    on_change: app.range_changed(value)
+                                }
+                            }
+
+                            // Date Picker & Time Picker Row
+                            row {
+                                gap: 12
+                                col {
+                                    grow: 1
+                                    bg: theme.surface_high
+                                    border: (1, theme.outline_subtle)
+                                    radius: 10
+                                    padding: (14, 12)
+                                    gap: 8
+                                    row {
+                                        align: center
+                                        text("date_picker") { size: 12.5, weight: bold, color: theme.on_surface }
+                                        spacer()
+                                        text(app.date_val) { size: 11.5, weight: mono, color: theme.primary }
+                                    }
+                                    date_picker(app.date_val) {
+                                        open: app.date_open
+                                        placeholder: "YYYY-MM-DD"
+                                        on_click: app.date_toggle()
+                                        on_change: app.date_changed(value)
+                                        on_close: app.date_close()
+                                    }
+                                }
+                                col {
+                                    grow: 1
+                                    bg: theme.surface_high
+                                    border: (1, theme.outline_subtle)
+                                    radius: 10
+                                    padding: (14, 12)
+                                    gap: 8
+                                    row {
+                                        align: center
+                                        text("time_picker") { size: 12.5, weight: bold, color: theme.on_surface }
+                                        spacer()
+                                        text(app.time_val) { size: 11.5, weight: mono, color: theme.primary }
+                                    }
+                                    time_picker(app.time_val) {
+                                        open: app.time_open
+                                        placeholder: "HH:MM"
+                                        on_click: app.time_toggle()
+                                        on_change: app.time_changed(value)
+                                        on_close: app.time_close()
+                                    }
+                                }
+                            }
+
+                            // Multi-Select / Tag Input
+                            col {
+                                bg: theme.surface_high
+                                border: (1, theme.outline_subtle)
+                                radius: 10
+                                padding: (14, 12)
+                                gap: 8
+                                row {
+                                    align: center
+                                    text("multi_select / tag_input") { size: 12.5, weight: bold, color: theme.on_surface }
+                                    spacer()
+                                    text(app.multi_readout) { size: 11.0, weight: mono, color: theme.on_surface_muted }
+                                }
+                                multi_select(app.multi_selected) {
+                                    options: app.multi_options
+                                    selected_items: app.multi_selected
+                                    searchable: true
+                                    allow_custom: true
+                                    open: app.multi_open
+                                    placeholder: "Add or filter tags..."
+                                    on_click: app.multi_toggle()
+                                    on_change: app.multi_changed(value)
+                                    on_close: app.multi_close()
+                                }
+                            }
+
+                            // Color Wheel + Unit Input + Hotkey Input
+                            row {
+                                gap: 12
+                                col {
+                                    w: 250
+                                    bg: theme.surface_high
+                                    border: (1, theme.outline_subtle)
+                                    radius: 10
+                                    padding: (14, 12)
+                                    gap: 8
+                                    row {
+                                        align: center
+                                        gap: 6
+                                        text("color_wheel") { size: 12.5, weight: bold, color: theme.on_surface }
+                                        spacer()
+                                        swatch(app.wheel_color) { w: 18, h: 18, radius: 5 }
+                                        text(app.wheel_hex) { size: 11.0, weight: mono, color: theme.primary }
+                                    }
+                                    color_wheel(app.wheel_color) {
+                                        h: 196
+                                        on_change: app.wheel_changed(value)
+                                    }
+                                }
+
+                                col {
+                                    grow: 1
+                                    gap: 12
+
+                                    col {
+                                        bg: theme.surface_high
+                                        border: (1, theme.outline_subtle)
+                                        radius: 10
+                                        padding: (14, 12)
+                                        gap: 8
+                                        row {
+                                            align: center
+                                            gap: 8
+                                            text("unit_input (expr_input)") { size: 12.5, weight: bold, color: theme.on_surface }
+                                            spacer()
+                                            text(app.unit_readout) { size: 11.5, weight: mono, color: theme.primary }
+                                            button("Reset Expr") {
+                                                w: 84, h: 24, radius: 6, size: 10.5
+                                                variant: "outlined"
+                                                on_click: app.reset_unit_expr()
+                                            }
+                                        }
+                                        unit_input(app.unit_val) {
+                                            id: "unit_expr"
+                                            unit: "px"
+                                            min: 0
+                                            max: 2000
+                                            step: 1
+                                            label: "Expression"
+                                            on_change: app.unit_changed(value)
+                                        }
+                                    }
+
+                                    col {
+                                        bg: theme.surface_high
+                                        border: (1, theme.outline_subtle)
+                                        radius: 10
+                                        padding: (14, 12)
+                                        gap: 8
+                                        row {
+                                            align: center
+                                            text("hotkey_input") { size: 12.5, weight: bold, color: theme.on_surface }
+                                            spacer()
+                                            text(app.hotkey_readout) { size: 11.5, weight: mono, color: theme.primary }
+                                        }
+                                        hotkey_input(app.hotkey_val) {
+                                            placeholder: "Click & press shortcut..."
+                                            on_change: app.hotkey_changed(value)
+                                            on_clear: app.hotkey_clear()
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Search Filter Bar
+                            col {
+                                bg: theme.surface_high
+                                border: (1, theme.outline_subtle)
+                                radius: 10
+                                padding: (14, 12)
+                                gap: 8
+                                row {
+                                    align: center
+                                    text("search_filter_bar") { size: 12.5, weight: bold, color: theme.on_surface }
+                                    spacer()
+                                    text(app.search_count) { size: 11.5, weight: mono, color: theme.primary }
+                                }
+                                search_filter_bar(app.search_query) {
+                                    filters: app.search_filters
+                                    active_filters: app.search_active_filters
+                                    count_text: app.search_count
+                                    placeholder: "Search components..."
+                                    on_change: app.search_changed(value)
+                                    on_toggle: app.search_filter_toggled(value)
+                                }
+                            }
+                        }
+                    }
+
+                    // -----------------------------------------------------
+                    // TAB 2 — PANELS, OVERLAYS & MENUS (Batch B)
+                    // -----------------------------------------------------
+                    if(app.tab_panels) {
+                        col {
+                            gap: 14
+
+                            row {
+                                align: center
+                                gap: 8
+                                text("Panels, Overlays, Menus & Navigation (Batch B)") { size: 17, weight: bold, color: theme.on_surface }
+                                spacer()
+                                badge("11 widgets") { bg: theme.primary_dim, color: theme.primary }
+                            }
+
+                            // Overlays Trigger Strip: Tooltip, AlertDialog, FloatingPanel, RadialMenu
+                            row {
+                                gap: 12
+                                col {
+                                    grow: 1
+                                    bg: theme.surface_high
+                                    border: (1, theme.outline_subtle)
+                                    radius: 10
+                                    padding: (14, 12)
+                                    gap: 8
+                                    text("tooltip / hover_card") { size: 12.5, weight: bold, color: theme.on_surface }
+                                    button("Toggle Tooltip Card") {
+                                        w: 164, h: 32, radius: 7, size: 12
+                                        variant: "outlined"
+                                        on_click: app.tooltip_toggle()
+                                    }
+                                    tooltip("Rich Hover Card") {
+                                        description: "Declarative non-blocking tooltip with shortcut badge"
+                                        shortcut: "Ctrl+Shift+H"
+                                        side: "top"
+                                        open: app.tooltip_open
+                                    }
+                                }
+                                col {
+                                    grow: 1
+                                    bg: theme.surface_high
+                                    border: (1, theme.outline_subtle)
+                                    radius: 10
+                                    padding: (14, 12)
+                                    gap: 8
+                                    row {
+                                        align: center
+                                        text("alert_dialog") { size: 12.5, weight: bold, color: theme.on_surface }
+                                        spacer()
+                                        text(app.alert_status) { size: 11.0, weight: mono, color: theme.primary }
+                                    }
+                                    button("Open Alert Dialog") {
+                                        w: 160, h: 32, radius: 7, size: 12
+                                        variant: "filled"
+                                        on_click: app.open_alert()
+                                    }
+                                }
+                                col {
+                                    grow: 1
+                                    bg: theme.surface_high
+                                    border: (1, theme.outline_subtle)
+                                    radius: 10
+                                    padding: (14, 12)
+                                    gap: 8
+                                    row {
+                                        align: center
+                                        text("floating_panel") { size: 12.5, weight: bold, color: theme.on_surface }
+                                        spacer()
+                                        text(app.floating_status) { size: 10.5, weight: mono, color: theme.on_surface_muted }
+                                    }
+                                    button(app.floating_btn_label) {
+                                        w: 170, h: 32, radius: 7, size: 12
+                                        variant: "tonal"
+                                        on_click: app.toggle_floating()
+                                    }
+                                }
+                            }
+
+                            // Notification Stack Triggers + Split Dropdown + Radial Menu
+                            row {
+                                gap: 12
+                                col {
+                                    grow: 1
+                                    bg: theme.surface_high
+                                    border: (1, theme.outline_subtle)
+                                    radius: 10
+                                    padding: (14, 12)
+                                    gap: 8
+                                    text("notification_stack") { size: 12.5, weight: bold, color: theme.on_surface }
+                                    row {
+                                        gap: 6
+                                        button("Info") { w: 68, h: 28, radius: 6, size: 11.5, on_click: app.notify_info() }
+                                        button("OK") { w: 60, h: 28, radius: 6, size: 11.5, on_click: app.notify_ok() }
+                                        button("Warn") { w: 68, h: 28, radius: 6, size: 11.5, on_click: app.notify_warn() }
+                                        button("Danger") { w: 72, h: 28, radius: 6, size: 11.5, on_click: app.notify_danger() }
+                                    }
+                                }
+                                col {
+                                    grow: 1
+                                    bg: theme.surface_high
+                                    border: (1, theme.outline_subtle)
+                                    radius: 10
+                                    padding: (14, 12)
+                                    gap: 8
+                                    text("split_dropdown_panel") { size: 12.5, weight: bold, color: theme.on_surface }
+                                    split_dropdown_panel("Deploy Build") {
+                                        w: 196
+                                        items: app.split_dd_items
+                                        open: app.split_dd_open
+                                        mode: "overlay"
+                                        on_click: app.split_dd_primary()
+                                        on_toggle: app.split_dd_toggle()
+                                        on_select: app.split_dd_select(value)
+                                        on_close: app.split_dd_close()
+                                    }
+                                }
+                                col {
+                                    grow: 1
+                                    bg: theme.surface_high
+                                    border: (1, theme.outline_subtle)
+                                    radius: 10
+                                    padding: (14, 12)
+                                    gap: 8
+                                    row {
+                                        align: center
+                                        text("radial_menu") { size: 12.5, weight: bold, color: theme.on_surface }
+                                        spacer()
+                                        text(app.radial_status) { size: 11.0, weight: mono, color: theme.primary }
+                                    }
+                                    button("Open Pie Menu") {
+                                        w: 140, h: 32, radius: 7, size: 12
+                                        variant: "outlined"
+                                        on_click: app.open_radial()
+                                    }
+                                }
+                            }
+
+                            // Drawer Panel (Collapsible Side Tool Panel)
+                            col {
+                                bg: theme.surface_high
+                                border: (1, theme.outline_subtle)
+                                radius: 10
+                                padding: (14, 12)
+                                gap: 8
+                                row {
+                                    align: center
+                                    text("drawer_panel (collapsible_panel)") { size: 12.5, weight: bold, color: theme.on_surface }
+                                    spacer()
+                                    button(app.drawer_btn_label) {
+                                        w: 124, h: 26, radius: 6, size: 11.0
+                                        variant: "outlined"
+                                        on_click: app.drawer_panel_toggle()
+                                    }
+                                }
+                                row {
+                                    h: 116
+                                    gap: 10
+                                    drawer_panel("Tool Inspector") {
+                                        side: "left"
+                                        collapsed: app.drawer_panel_collapsed
+                                        min_size: 160
+                                        max_size: 320
+                                        on_toggle: app.drawer_panel_toggle()
+                                        col {
+                                            padding: (10, 8)
+                                            gap: 6
+                                            text("Brush Size: 18 px") { size: 11.5, color: theme.on_surface_muted }
+                                            text("Opacity: 92%") { size: 11.5, color: theme.on_surface_muted }
+                                            text("Blend: Normal") { size: 11.5, color: theme.on_surface_muted }
+                                        }
+                                    }
+                                    col {
+                                        grow: 1
+                                        bg: theme.surface
+                                        border: (1, theme.outline_subtle)
+                                        radius: 8
+                                        padding: (14, 12)
+                                        gap: 4
+                                        text("Canvas Area") { size: 12.5, weight: bold, color: theme.on_surface }
+                                        text("Collapse or expand the docked drawer_panel on the left to test the slim icon rail transition.") {
+                                            size: 11.5
+                                            wrap: true
+                                            color: theme.on_surface_muted
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Drop Zone + Internal Drag Trigger
+                            col {
+                                bg: theme.surface_high
+                                border: (1, theme.outline_subtle)
+                                radius: 10
+                                padding: (14, 12)
+                                gap: 8
+                                row {
+                                    align: center
+                                    text("drop_zone (Internal Drag & OS File Drop)") { size: 12.5, weight: bold, color: theme.on_surface }
+                                    spacer()
+                                    button("Drag Sample Asset") {
+                                        w: 148, h: 28, radius: 6, size: 11.5
+                                        variant: "tonal"
+                                        tooltip: "Starts an internal drag operation — move onto drop_zone and click/release"
+                                        on_click: app.start_internal_drag()
+                                    }
+                                }
+                                drop_zone("Drop OS Files or Internal Payload") {
+                                    subtitle: app.drop_status
+                                    icon: "upload"
+                                    on_drop: app.drop_received(value)
+                                }
+                            }
+
+                            // Path Bar + Pagination + Wizard Steps
+                            col {
+                                bg: theme.surface_high
+                                border: (1, theme.outline_subtle)
+                                radius: 10
+                                padding: (14, 12)
+                                gap: 10
+                                text("path_bar · pagination · wizard_steps") { size: 12.5, weight: bold, color: theme.on_surface }
+                                path_bar(app.path_val) {
+                                    placeholder: "/workspace/src"
+                                    on_change: app.path_changed(value)
+                                    on_select: app.path_selected(value)
+                                }
+                                row {
+                                    align: center
+                                    gap: 16
+                                    pagination(app.page_num) {
+                                        total_pages: 12
+                                        on_change: app.page_changed(value)
+                                    }
+                                    spacer()
+                                    text(app.page_readout) { size: 11.5, weight: mono, color: theme.primary }
+                                }
+                                wizard_steps(app.wizard_step) {
+                                    steps: app.wizard_steps_list
+                                    on_select: app.wizard_selected(value)
+                                }
+                            }
+                        }
+                    }
+
+                    // -----------------------------------------------------
+                    // TAB 3 — VIRTUALIZED DATA, CANVAS & HISTORY (Batch C)
+                    // -----------------------------------------------------
+                    if(app.tab_data) {
+                        col {
+                            gap: 14
+
+                            row {
+                                align: center
+                                gap: 8
+                                text("Virtualized Data, Canvas & History Primitives (Batch C)") { size: 17, weight: bold, color: theme.on_surface }
+                                spacer()
+                                badge("5 widgets") { bg: theme.primary_dim, color: theme.primary }
+                            }
+
+                            // Virtual Grid (1,024 items)
+                            col {
+                                bg: theme.surface_high
+                                border: (1, theme.outline_subtle)
+                                radius: 10
+                                padding: (14, 12)
+                                gap: 8
+                                row {
+                                    align: center
+                                    text("virtual_grid (1,024 items)") { size: 12.5, weight: bold, color: theme.on_surface }
+                                    spacer()
+                                    text(app.grid_status) { size: 11.5, weight: mono, color: theme.primary }
+                                }
+                                virtual_grid {
+                                    h: 220
+                                    items: app.grid_items
+                                    item_w: 118
+                                    item_h: 88
+                                    on_select: app.grid_selected(value)
+                                    on_context_menu: app.grid_ctx(value)
+                                }
+                            }
+
+                            // Curve Editor + Sparklines
+                            row {
+                                gap: 12
+                                col {
+                                    grow: 1
+                                    bg: theme.surface_high
+                                    border: (1, theme.outline_subtle)
+                                    radius: 10
+                                    padding: (14, 12)
+                                    gap: 8
+                                    row {
+                                        align: center
+                                        text("curve_editor") { size: 12.5, weight: bold, color: theme.on_surface }
+                                        spacer()
+                                        text(app.curve_status) { size: 11.0, weight: mono, color: theme.primary }
+                                    }
+                                    curve_editor {
+                                        id: "curve_ed"
+                                        h: 196
+                                        grid: true
+                                        snap: 0.05
+                                        on_change: app.curve_changed(value)
+                                    }
+                                }
+                                col {
+                                    grow: 1
+                                    bg: theme.surface_high
+                                    border: (1, theme.outline_subtle)
+                                    radius: 10
+                                    padding: (14, 12)
+                                    gap: 8
+                                    text("sparkline (line · area · bar)") { size: 12.5, weight: bold, color: theme.on_surface }
+                                    text("Line") { size: 10.5, color: theme.on_surface_muted }
+                                    sparkline {
+                                        h: 48
+                                        mode: "line"
+                                        grid: true
+                                        data: app.spark_data
+                                    }
+                                    text("Area") { size: 10.5, color: theme.on_surface_muted }
+                                    sparkline {
+                                        h: 48
+                                        mode: "area"
+                                        fill: true
+                                        grid: true
+                                        data: app.spark_data
+                                    }
+                                    text("Bar") { size: 10.5, color: theme.on_surface_muted }
+                                    sparkline {
+                                        h: 48
+                                        mode: "bar"
+                                        grid: true
+                                        data: app.spark_data
+                                    }
+                                }
+                            }
+
+                            // Node Graph + History List
+                            row {
+                                gap: 12
+                                col {
+                                    grow: 2
+                                    bg: theme.surface_high
+                                    border: (1, theme.outline_subtle)
+                                    radius: 10
+                                    padding: (14, 12)
+                                    gap: 8
+                                    row {
+                                        align: center
+                                        text("node_graph (drag nodes, wire pins, Delete key)") { size: 12.5, weight: bold, color: theme.on_surface }
+                                        spacer()
+                                        text(app.ng_status) { size: 11.0, weight: mono, color: theme.primary }
+                                    }
+                                    node_graph {
+                                        id: "node_graph"
+                                        h: 248
+                                        on_connect: app.ng_connect(value)
+                                        on_disconnect: app.ng_disconnect(value)
+                                        on_select: app.ng_select(value)
+                                        on_move: app.ng_move(value)
+                                    }
+                                }
+                                col {
+                                    grow: 1
+                                    bg: theme.surface_high
+                                    border: (1, theme.outline_subtle)
+                                    radius: 10
+                                    padding: (14, 12)
+                                    gap: 8
+                                    row {
+                                        align: center
+                                        text("history_list") { size: 12.5, weight: bold, color: theme.on_surface }
+                                        spacer()
+                                        text(app.history_status) { size: 11.0, weight: mono, color: theme.primary }
+                                    }
+                                    history_list {
+                                        h: 196
+                                        items: app.history_items
+                                        active_index: app.history_idx
+                                        on_select: app.history_selected(value)
+                                    }
+                                    row {
+                                        gap: 6
+                                        button("Undo") { w: 62, h: 26, radius: 6, size: 11, on_click: app.history_undo() }
+                                        button("Redo") { w: 62, h: 26, radius: 6, size: 11, on_click: app.history_redo() }
+                                        button("Push") { w: 62, h: 26, radius: 6, size: 11, variant: "tonal", on_click: app.history_push() }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // -----------------------------------------------------
+                    // TAB 4 — PHASE 1 INFRASTRUCTURE PLAYGROUND
+                    // -----------------------------------------------------
+                    if(app.tab_infra) {
+                        col {
+                            gap: 14
+
+                            row {
+                                align: center
+                                gap: 8
+                                text("Phase 1 Core Infrastructure Playground") { size: 17, weight: bold, color: theme.on_surface }
+                                spacer()
+                                badge("Dock · Edit · Focus") { bg: theme.primary_dim, color: theme.primary }
+                            }
+
+                            // DockSpace
+                            col {
+                                bg: theme.surface_high
+                                border: (1, theme.outline_subtle)
+                                radius: 10
+                                padding: (14, 12)
+                                gap: 8
+                                row {
+                                    align: center
+                                    text("dock_space (drag tabs to split or reorder)") { size: 12.5, weight: bold, color: theme.on_surface }
+                                    spacer()
+                                    text(app.dock_status) { size: 11.0, weight: mono, color: theme.primary }
+                                }
+                                dock_space {
+                                    id: "dock_space"
+                                    h: 210
+                                    items: app.dock_tabs
+                                    on_select: app.dock_select(value)
+                                    on_close: app.dock_close(value)
+                                }
+                            }
+
+                            // Rich Text Editing: Input, TextArea, Editable CodeView
+                            col {
+                                bg: theme.surface_high
+                                border: (1, theme.outline_subtle)
+                                radius: 10
+                                padding: (14, 12)
+                                gap: 10
+                                text("Text Editing · Clipboard (Ctrl+C/V/X) · Undo/Redo (Ctrl+Z/Y) · IME") { size: 12.5, weight: bold, color: theme.on_surface }
+                                input(app.p1_input) {
+                                    clearable: true
+                                    placeholder: "Test mouse selection, double-click word, Ctrl+C/V/X, Ctrl+Z/Y, Turkish IME..."
+                                    on_change: app.p1_input_changed(value)
+                                }
+                                row {
+                                    gap: 12
+                                    col {
+                                        grow: 1
+                                        gap: 4
+                                        text("textarea") { size: 11.0, color: theme.on_surface_muted }
+                                        textarea(app.p1_textarea) {
+                                            h: 126
+                                            placeholder: "Multi-line editing with undo/redo stack..."
+                                            on_change: app.p1_textarea_changed(value)
+                                        }
+                                    }
+                                    col {
+                                        grow: 1
+                                        gap: 4
+                                        text("code_view (editable: true)") { size: 11.0, color: theme.on_surface_muted }
+                                        code_view(app.p1_code) {
+                                            h: 126
+                                            language: "tess"
+                                            editable: true
+                                            on_change: app.p1_code_changed(value)
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Focus Traversal & Modal Focus Trap
+                            col {
+                                bg: theme.surface_high
+                                border: (1, theme.outline_subtle)
+                                radius: 10
+                                padding: (14, 12)
+                                gap: 10
+                                row {
+                                    align: center
+                                    text("Focus Traversal (Tab / Shift+Tab) & Modal Focus Trap") { size: 12.5, weight: bold, color: theme.on_surface }
+                                    spacer()
+                                    button("Open Focus Trap Dialog") {
+                                        w: 184, h: 30, radius: 7, size: 11.5
+                                        variant: "filled"
+                                        on_click: app.open_focus_dialog()
+                                    }
+                                }
+                                row {
+                                    gap: 10
+                                    align: center
+                                    button("Focus Stop 1") { w: 120, h: 32, radius: 7, on_click: app.focus_stop(1) }
+                                    toggle(app.p1_toggle) { label: "Focus Stop 2", on_change: app.p1_toggle_changed(value) }
+                                    checkbox(app.p1_check) { label: "Focus Stop 3", on_change: app.p1_check_changed(value) }
+                                    button("Focus Stop 4") { w: 120, h: 32, radius: 7, variant: "tonal", on_click: app.focus_stop(4) }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Bottom Live Event Console
+                col {
+                    h: 148
+                    bg: theme.surface
+                    border: (1, theme.outline_subtle)
+                    radius: 10
+                    padding: (8, 6)
+                    gap: 4
+                    row {
+                        align: center
+                        padding: (4, 0)
+                        text("Event Log") { size: 11.0, weight: bold, color: theme.on_surface_muted }
+                        spacer()
+                        text(app.last_event) { size: 11.0, weight: mono, color: theme.primary }
+                        button("Clear") {
+                            w: 54, h: 20, radius: 5, size: 10.0
+                            variant: "outlined"
+                            on_click: app.clear_logs()
+                        }
+                    }
+                    console {
+                        items: app.event_logs
+                        filter: "all"
+                        on_close: app.clear_logs()
+                    }
+                }
+            }
+        }
+
+        // =========================================================
+        // ROOT-LEVEL OVERLAYS
+        // =========================================================
+        alert_dialog("Confirm Deployment?") {
+            description: "This tests AlertDialog modal semantics, focus trap, and tone styling."
+            tone: "danger"
+            confirm_label: "Deploy"
+            cancel_label: "Cancel"
+            open: app.alert_open
+            on_confirm: app.alert_confirm()
+            on_cancel: app.alert_cancel()
+            on_close: app.alert_close()
+        }
+
+        floating_panel("Floating Utility") {
+            x: app.float_x
+            y: app.float_y
+            w: 280
+            h: 170
+            open: app.float_open
+            minimized: app.float_minimized
+            on_move: app.float_moved(value)
+            on_resize: app.float_resized(value)
+            on_close: app.float_closed()
+            col {
+                padding: (12, 10)
+                gap: 6
+                text("Draggable & Resizable Utility") { size: 12.0, weight: bold, color: theme.on_surface }
+                text("Drag the title bar to move, corner grip to resize, or minimize icon to collapse.") {
+                    size: 11.0
+                    wrap: true
+                    color: theme.on_surface_muted
+                }
+            }
+        }
+
+        radial_menu {
+            id: "radial_menu"
+            open: app.radial_open
+            items: app.radial_items
+            radius: 92
+            on_select: app.radial_select(value)
+            on_close: app.radial_close()
+        }
+
+        notification_stack {
+            items: app.notifications
+            max_visible: 4
+            position: "top_right"
+            on_click: app.notif_click(value)
+            on_close: app.notif_close(value)
+        }
+
+        toast(app.toast_msg) {
+            open: app.toast_open
+            tone: "primary"
+            progress: app.toast_progress
+            action_label: "Dismiss"
+            on_click: app.toast_dismiss()
+            on_close: app.toast_dismiss()
+        }
+
+        dialog("Modal Focus Trap Check") {
+            open: app.focus_dialog_open
+            panel_w: 420
+            on_close: app.close_focus_dialog()
+            col {
+                gap: 12
+                padding: (18, 16)
+                text("Press Tab / Shift+Tab to cycle focus strictly inside this modal. Press Escape to close and restore previous focus.") {
+                    size: 12.0
+                    wrap: true
+                    color: theme.on_surface_muted
+                }
+                input(app.modal_input) {
+                    placeholder: "Trapped input field..."
+                    on_change: app.modal_input_changed(value)
+                }
+                row {
+                    gap: 8
+                    spacer()
+                    button("Cancel") { w: 88, h: 32, radius: 7, variant: "outlined", on_click: app.close_focus_dialog() }
+                    button("Confirm") { w: 96, h: 32, radius: 7, variant: "filled", on_click: app.close_focus_dialog() }
+                }
+            }
+        }
+    }
+}

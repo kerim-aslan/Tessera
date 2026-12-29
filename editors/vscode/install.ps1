@@ -16,7 +16,17 @@ try {
     Pop-Location
 }
 
-$targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $repoRoot "target" }
+$targetDir = $env:CARGO_TARGET_DIR
+if (-not $targetDir) {
+    Push-Location $repoRoot
+    try {
+        $meta = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
+        if ($meta.target_directory) { $targetDir = $meta.target_directory }
+    } catch { } finally {
+        Pop-Location
+    }
+}
+if (-not $targetDir) { $targetDir = Join-Path $repoRoot "target" }
 $lspExe = Join-Path $targetDir "release\tessera-lsp.exe"
 if (-not (Test-Path $lspExe)) {
     $lspExe = Join-Path $repoRoot "target\release\tessera-lsp.exe"

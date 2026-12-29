@@ -114,17 +114,17 @@ pub fn tree_view_hit_test(
     if !rect.contains(pos) {
         return None;
     }
-    let idx = (((pos.y - (rect.y + 4.0) + scroll_y) / TREE_ROW_H).floor()) as isize;
-    if idx < 0 || (idx as usize) >= items.len() {
-        return None;
-    }
-    let item = &items[idx as usize];
+    let vw = crate::virtual_scroll::VirtualWindow::new(items.len(), TREE_ROW_H, rect.height, scroll_y)
+        .with_padding(4.0, 4.0);
+    let idx = vw.hit_index(pos.y - rect.y)?;
+    let item = &items[idx];
     // Clicking anywhere on a directory row toggles expand/collapse instead of opening it as a file.
     let is_toggle = item.is_dir;
     Some((item.id.clone(), is_toggle))
 }
 
 /// Renders an expandable/collapsible `TreeView` with indentation guides, icons, and badges.
+/// Uses `VirtualWindow` so 10,000+ rows render in `O(visible)` without extra `UiNode` slots.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_tree_view(
     painter: &mut Painter<'_>,
@@ -139,9 +139,12 @@ pub fn draw_tree_view(
     let p = &theme.palette;
     painter.push_clip(rect);
 
-    let mut y = rect.y + 4.0 - scroll_y;
-    for item in items {
-        if y + TREE_ROW_H >= rect.y - 2.0 && y <= rect.bottom() + 2.0 {
+    let vr = crate::virtual_scroll::VirtualWindow::new(items.len(), TREE_ROW_H, rect.height, scroll_y)
+        .with_padding(4.0, 4.0)
+        .compute();
+    for (idx, y) in vr.visible_rows(rect.y + 4.0) {
+        let item = &items[idx];
+        {
             let row = Rect::new(rect.x + 4.0, y, (rect.width - 8.0).max(20.0), TREE_ROW_H - 2.0);
             let is_sel = item.id == selected;
             let is_hov = row.contains(cursor);
@@ -225,7 +228,6 @@ pub fn draw_tree_view(
                 painter.text_centered(b, br, 9.8, p.accent.mul_alpha(alpha), FontKind::Mono);
             }
         }
-        y += TREE_ROW_H;
     }
 
     painter.pop_clip();
@@ -377,13 +379,10 @@ pub fn table_hit_test(
         }
         return None;
     }
-    let rel_y = pos.y - (rect.y + TABLE_HEADER_H) + scroll_y;
-    let idx = (rel_y / TABLE_ROW_H).floor() as isize;
-    if idx >= 0 && (idx as usize) < rows.len() {
-        Some(TableHit::Row(rows[idx as usize].id.clone()))
-    } else {
-        None
-    }
+    let body_h = (rect.height - TABLE_HEADER_H).max(0.0);
+    let vw = crate::virtual_scroll::VirtualWindow::new(rows.len(), TABLE_ROW_H, body_h, scroll_y);
+    let idx = vw.hit_index(pos.y - (rect.y + TABLE_HEADER_H))?;
+    Some(TableHit::Row(rows[idx].id.clone()))
 }
 
 /// Renders a clean bright-pastel sortable `Table` with optional multi-select checkboxes.
@@ -470,9 +469,11 @@ pub fn draw_table(
         (inner.height - TABLE_HEADER_H).max(0.0),
     );
     painter.push_clip(body);
-    let mut y = body.y - scroll_y;
-    for (ri, row) in rows.iter().enumerate() {
-        if y + TABLE_ROW_H >= body.y - 2.0 && y <= body.bottom() + 2.0 {
+    let vr = crate::virtual_scroll::VirtualWindow::new(rows.len(), TABLE_ROW_H, body.height, scroll_y)
+        .compute();
+    for (ri, y) in vr.visible_rows(body.y) {
+        let row = &rows[ri];
+        {
             let rr = Rect::new(body.x, y, body.width, TABLE_ROW_H);
             let is_hov = rr.contains(cursor);
             if row.selected {
@@ -558,7 +559,6 @@ pub fn draw_table(
                 p.border_subtle.mul_alpha(0.55 * alpha),
             );
         }
-        y += TABLE_ROW_H;
     }
     painter.pop_clip();
     painter.pop_clip();
@@ -1075,7 +1075,8 @@ pub fn code_view_hit_test(
     Some((line_idx, line_col_to_cursor(value, line_idx, col)))
 }
 
-/// Renders a line-numbered `CodeView` with lightweight pastel syntax highlighting.
+/// Renders a line-numbered `CodeView` with lightweight pastel syntax highlighting,
+/// multi-character selection highlight, and inline IME composition pre-edit underline.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_code_view(
     painter: &mut Painter<'_>,
@@ -1083,7 +1084,7 @@ pub fn draw_code_view(
     value: &str,
     language: &str,
     active_line: usize,
-    cursor: usize,
+    edit: &crate::text_edit::TextEditState,
     editable: bool,
     focused: bool,
     scroll_y: f32,
@@ -1133,16 +1134,37 @@ pub fn draw_code_view(
         p.border_subtle.mul_alpha(alpha),
     );
 
+    let (disp_value, preedit_span, preedit_caret) = if focused && editable {
+        edit.display_with_preedit(value)
+    } else {
+        (value.to_string(), None, None)
+    };
+    let disp_cursor = if let Some((_, c1)) = preedit_caret {
+        c1
+    } else if let Some((_, pe)) = preedit_span {
+        pe
+    } else {
+        edit.cursor
+    };
+    let sel_range = if focused && editable {
+        edit.selection_range(value.chars().count())
+    } else {
+        None
+    };
+
     let code_x = inner.x + gutter_w + 12.0;
     let mut y = inner.y + 8.0 - scroll_y;
-    let (caret_line, caret_col) = cursor_to_line_col(value, cursor);
+    let (caret_line, caret_col) = cursor_to_line_col(&disp_value, disp_cursor);
     let hl_line = if focused && editable {
         caret_line
     } else {
         active_line
     };
 
-    for (li, line) in value.split('\n').enumerate() {
+    let mut line_char_start = 0usize;
+    for (li, line) in disp_value.split('\n').enumerate() {
+        let line_char_len = line.chars().count();
+        let line_char_end = line_char_start + line_char_len;
         if y + CODE_LINE_H >= inner.y - 2.0 && y <= inner.bottom() + 2.0 {
             if li == hl_line {
                 painter.fill_rounded(
@@ -1150,6 +1172,25 @@ pub fn draw_code_view(
                     0.0,
                     p.accent.with_alpha((if theme.is_dark { 0.11 } else { 0.08 }) * alpha),
                 );
+            }
+            if let Some((s0, s1)) = sel_range {
+                let ov0 = s0.max(line_char_start);
+                let ov1 = s1.min(line_char_end);
+                if ov1 > ov0 {
+                    let prefix: String = line.chars().take(ov0 - line_char_start).collect();
+                    let seg: String = line
+                        .chars()
+                        .skip(ov0 - line_char_start)
+                        .take(ov1 - ov0)
+                        .collect();
+                    let sx = code_x + painter.measure_text(&prefix, font_size, FontKind::Mono);
+                    let sw = painter.measure_text(&seg, font_size, FontKind::Mono).max(4.0);
+                    painter.fill_rounded(
+                        Rect::new(sx, y + 1.0, sw, CODE_LINE_H - 2.0),
+                        2.5,
+                        p.accent.with_alpha(0.28 * alpha),
+                    );
+                }
             }
             let num_str = format!("{}", li + 1);
             painter.text_right_center(
@@ -1176,6 +1217,28 @@ pub fn draw_code_view(
                 alpha,
             );
 
+            // IME pre-edit underline inside CodeView
+            if let Some((p0, p1)) = preedit_span {
+                let ov0 = p0.max(line_char_start);
+                let ov1 = p1.min(line_char_end);
+                if ov1 > ov0 {
+                    let prefix: String = line.chars().take(ov0 - line_char_start).collect();
+                    let seg: String = line
+                        .chars()
+                        .skip(ov0 - line_char_start)
+                        .take(ov1 - ov0)
+                        .collect();
+                    let ux = code_x + painter.measure_text(&prefix, font_size, FontKind::Mono);
+                    let uw = painter.measure_text(&seg, font_size, FontKind::Mono).max(4.0);
+                    painter.line(
+                        Point::new(ux, y + CODE_LINE_H - 3.0),
+                        Point::new(ux + uw, y + CODE_LINE_H - 3.0),
+                        1.4,
+                        p.accent.mul_alpha(alpha),
+                    );
+                }
+            }
+
             if focused && editable && li == caret_line && (clock * 2.2).fract() < 0.58 {
                 let prefix: String = line.chars().take(caret_col).collect();
                 let tw = painter.measure_text(&prefix, font_size, FontKind::Mono);
@@ -1188,6 +1251,7 @@ pub fn draw_code_view(
                 );
             }
         }
+        line_char_start = line_char_end + 1;
         y += CODE_LINE_H;
     }
 
@@ -1371,24 +1435,102 @@ fn is_keyword(language: &str, word: &str) -> bool {
                 | "surface"
                 | "spacer"
                 | "divider"
+                | "segmented"
                 | "button"
+                | "icon_button"
+                | "split_button"
                 | "text"
                 | "badge"
+                | "icon"
+                | "chip"
+                | "kbd"
+                | "avatar"
                 | "input"
+                | "textarea"
                 | "select"
+                | "stepper"
+                | "toggle"
+                | "checkbox"
+                | "radio"
+                | "slider"
+                | "progress"
+                | "ring_progress"
+                | "callout"
+                | "spinner"
+                | "skeleton"
+                | "boxed_list"
+                | "action_row"
+                | "switch_row"
+                | "empty_state"
+                | "placeholder"
+                | "toast"
+                | "snackbar"
+                | "nav_rail"
+                | "sidebar"
+                | "accordion"
+                | "menu_bar"
+                | "popover"
+                | "context_menu"
+                | "drawer"
+                | "dialog"
                 | "split_pane"
+                | "dock_space"
+                | "range_slider"
+                | "date_picker"
+                | "time_picker"
+                | "multi_select"
+                | "tag_input"
+                | "combobox"
+                | "color_wheel"
+                | "unit_input"
+                | "expr_input"
+                | "hotkey_input"
+                | "search_filter_bar"
+                | "tooltip"
+                | "hover_card"
+                | "alert_dialog"
+                | "notification_stack"
+                | "split_dropdown_panel"
+                | "drawer_panel"
+                | "collapsible_panel"
+                | "floating_panel"
+                | "radial_menu"
+                | "pie_menu"
+                | "drop_zone"
+                | "path_bar"
+                | "pagination"
+                | "wizard_steps"
+                | "virtual_grid"
+                | "curve_editor"
+                | "sparkline"
+                | "mini_chart"
+                | "node_graph"
+                | "history_list"
                 | "tree_view"
+                | "breadcrumb"
                 | "table"
                 | "tabs"
                 | "code_view"
+                | "status_bar"
                 | "command_palette"
+                | "color_picker"
+                | "scrub"
+                | "vec2"
+                | "vec3"
+                | "layer_list"
+                | "property_grid"
+                | "timeline"
+                | "toolbar"
+                | "console"
                 | "state"
                 | "if"
                 | "else"
                 | "each"
+                | "in"
                 | "component"
                 | "hover"
                 | "press"
+                | "active_style"
                 | "shader"
                 | "true"
                 | "false"

@@ -73,7 +73,7 @@
       ]
     },
     "event-properties": {
-      "match": "\\b(on_click|on_change|on_select|on_close|on_remove|on_toggle|on_sort|on_add|on_context_menu)\\s*(:)",
+      "match": "\\b(on_click|on_change|on_select|on_close|on_remove|on_toggle|on_sort|on_add|on_context_menu|on_drop|on_clear|on_confirm|on_cancel|on_move|on_resize|on_connect|on_disconnect)\\s*(:)",
       "captures": {
         "1": { "name": "entity.name.function.event.tess" },
         "2": { "name": "punctuation.separator.key-value.tess" }
@@ -88,7 +88,7 @@
     },
     "widgets": {
       "name": "support.class.widget.tess",
-      "match": "\\b(window|row|col|stack|grid|scroll|surface|spacer|divider|segmented|button|icon_button|text|badge|icon|swatch|image|viewport|toggle|checkbox|radio|slider|progress|ring_progress|input|kbd|chip|tag|callout|alert|spinner|skeleton|stepper|textarea|select|popover|context_menu|drawer|dialog|split_pane|tree_view|breadcrumb|table|tabs|command_palette|code_view|status_bar|color_picker|scrub|vec2|vec3|layer_list|property_grid|timeline|toolbar|console|log_view)\\b(?=\\s*[\\{\\(])"
+      "match": "\\b(window|row|col|stack|grid|virtual_grid|scroll|surface|spacer|divider|segmented|button|icon_button|split_button|split_dropdown_panel|text|badge|icon|swatch|image|viewport|toggle|checkbox|radio|slider|range_slider|progress|ring_progress|input|unit_input|expr_input|hotkey_input|search_filter_bar|kbd|chip|tag|callout|alert|spinner|skeleton|stepper|textarea|select|multi_select|tag_input|combobox|date_picker|time_picker|popover|tooltip|hover_card|context_menu|radial_menu|pie_menu|drawer|drawer_panel|collapsible_panel|floating_panel|dialog|alert_dialog|toast|snackbar|notification_stack|boxed_list|action_row|switch_row|empty_state|placeholder|nav_rail|sidebar|accordion|avatar|menu_bar|split_pane|dock_space|drop_zone|path_bar|pagination|wizard_steps|tree_view|breadcrumb|table|tabs|command_palette|code_view|status_bar|color_picker|color_wheel|curve_editor|sparkline|mini_chart|node_graph|history_list|scrub|vec2|vec3|layer_list|property_grid|timeline|toolbar|console|log_view)\\b(?=\\s*[\\{\\(])"
     },
     "custom-components": {
       "name": "entity.name.type.custom-widget.tess",
@@ -113,7 +113,7 @@
       }
     },
     "functions": {
-      "match": "\\b(alpha|spring)\\b(?=\\s*\\()",
+      "match": "\\b(alpha|spring|seed|oklch)\\b(?=\\s*\\()",
       "captures": {
         "1": { "name": "support.function.builtin.tess" }
       }

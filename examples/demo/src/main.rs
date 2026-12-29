@@ -1,13 +1,13 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-//! Tessera Phase 1 Showcase
+//! Tessera Engine Demo — Matte Pastel System Theme & Custom GPU Chrome
 //!
 //! Demonstrates:
+//! - Automatic Windows system accent + Light/Dark detection with OKLCH matte pastel filter (default ON, toggleable with `P`)
+//! - Opt-in cursor reveal light (default OFF, toggleable with `L`)
 //! - Full Windows custom borderless chrome (`WM_NCCALCSIZE`, `WM_NCHITTEST`, DWM shadow)
 //! - Runtime control over window corners, border styling, and Mica/Acrylic backdrops
-//! - Instanced SDF rounded rectangles, borders, linear gradients, and analytical drop shadows
-//! - Custom WGSL fragment shaders (interactive aurora canvas + animated prismatic window border)
-//! - Spring physics animations and smooth theme interpolation (`Obsidian`, `Glacier`, `Ember`)
+//! - Custom WGSL fragment shaders & spring physics animations
 
 use tessera::prelude::*;
 
@@ -120,12 +120,14 @@ struct DemoApp {
     aurora_shader: Option<ShaderId>,
     prismatic_border_shader: Option<ShaderId>,
 
-    // Theme transition state
-    themes: [Theme; 3],
+    // Theme transition state (0=System Pastel, 1=System Raw, 2=Pastel Clay, 3=Velvet Dusk)
+    themes: [Theme; 4],
     active_theme_idx: usize,
     from_theme: Theme,
     to_theme: Theme,
     theme_spring: Spring,
+    pastel_filter: bool,
+    reveal_light: bool,
 
     // Live window chrome controls
     border_mode: BorderMode,
@@ -134,7 +136,8 @@ struct DemoApp {
 
     // Interactive animations
     cursor: Point,
-    hover_springs: [Spring; 10], // 0..3 caption btns, 3..6 theme pills, 6..10 lab cards
+    pending_radial_origin: Option<Point>,
+    hover_springs: [Spring; 11], // 0..3 caption btns, 3..7 theme pills, 7..11 lab cards
     eq_springs: [Spring; 6],
     aurora_focus: Spring,
     close_requested: bool,
@@ -142,24 +145,28 @@ struct DemoApp {
 }
 
 impl DemoApp {
-    fn new() -> Self {
-        let obsidian = Theme::obsidian();
-        let glacier = Theme::glacier();
-        let ember = Theme::ember();
+    fn new(sys: SystemAppearance) -> Self {
+        let sys_pastel = Theme::from_system_color(sys.accent, sys.is_dark, true);
+        let sys_raw = Theme::from_system_color(sys.accent, sys.is_dark, false);
+        let clay = Theme::pastel_clay();
+        let dusk = Theme::pastel_lavender();
 
         Self {
             aurora_shader: None,
             prismatic_border_shader: None,
-            themes: [obsidian, glacier, ember],
+            themes: [sys_pastel, sys_raw, clay, dusk],
             active_theme_idx: 0,
-            from_theme: obsidian,
-            to_theme: obsidian,
+            from_theme: sys_pastel,
+            to_theme: sys_pastel,
             theme_spring: Spring::new(1.0, SpringConfig::gentle()),
-            border_mode: BorderMode::PrismaticShader,
+            pastel_filter: true,
+            reveal_light: false,
+            border_mode: BorderMode::AccentCrisp,
             corners: WindowCorners::Round,
             backdrop: SystemBackdrop::None,
             cursor: Point::new(-1000.0, -1000.0),
-            hover_springs: [Spring::new(0.0, SpringConfig::snappy()); 10],
+            pending_radial_origin: None,
+            hover_springs: [Spring::new(0.0, SpringConfig::snappy()); 11],
             eq_springs: [
                 Spring::new(0.45, SpringConfig::bouncy()),
                 Spring::new(0.75, SpringConfig::bouncy()),
@@ -174,6 +181,20 @@ impl DemoApp {
         }
     }
 
+    fn refresh_system_themes(&mut self, sys: SystemAppearance, window: &WindowController) {
+        self.themes[0] = Theme::from_system_color(sys.accent, sys.is_dark, true);
+        self.themes[1] = Theme::from_system_color(sys.accent, sys.is_dark, false);
+        if self.active_theme_idx <= 1 {
+            let idx = if self.pastel_filter { 0 } else { 1 };
+            self.from_theme = self.current_theme();
+            self.to_theme = self.themes[idx];
+            self.active_theme_idx = idx;
+            self.theme_spring.snap(0.0);
+            self.theme_spring.set_target(1.0);
+            window.set_dark_mode(self.to_theme.is_dark);
+        }
+    }
+
     fn current_theme(&self) -> Theme {
         self.from_theme.lerp(&self.to_theme, self.theme_spring.value)
     }
@@ -182,10 +203,21 @@ impl DemoApp {
         if idx >= self.themes.len() || idx == self.active_theme_idx {
             return;
         }
+        if idx == 0 {
+            self.pastel_filter = true;
+        } else if idx == 1 {
+            self.pastel_filter = false;
+        }
+        let origin = if self.cursor.x > -100.0 && self.cursor.y > -100.0 {
+            self.cursor
+        } else {
+            Point::new(self.window_size.width * 0.5, 22.0)
+        };
+        self.pending_radial_origin = Some(origin);
         self.from_theme = self.current_theme();
         self.to_theme = self.themes[idx];
         self.active_theme_idx = idx;
-        self.theme_spring.snap(0.0);
+        self.theme_spring.snap(1.0);
         self.theme_spring.set_target(1.0);
         window.set_dark_mode(self.to_theme.is_dark);
     }
@@ -207,17 +239,18 @@ impl DemoApp {
         [min, max, close]
     }
 
-    fn theme_pill_rects(size: Size) -> [Rect; 3] {
+    fn theme_pill_rects(size: Size) -> [Rect; 4] {
         let pill_w = 56.0;
         let pill_h = 24.0;
         let gap = 8.0;
-        let total = pill_w * 3.0 + gap * 2.0;
+        let total = pill_w * 4.0 + gap * 3.0;
         let start_x = (size.width - total) * 0.5;
         let y = (TITLEBAR_HEIGHT - pill_h) * 0.5;
         [
             Rect::new(start_x, y, pill_w, pill_h),
             Rect::new(start_x + pill_w + gap, y, pill_w, pill_h),
             Rect::new(start_x + (pill_w + gap) * 2.0, y, pill_w, pill_h),
+            Rect::new(start_x + (pill_w + gap) * 3.0, y, pill_w, pill_h),
         ]
     }
 
@@ -399,6 +432,14 @@ impl TesseraApp for DemoApp {
             Key::Character(ref s) if s == "1" => self.switch_theme(0, window),
             Key::Character(ref s) if s == "2" => self.switch_theme(1, window),
             Key::Character(ref s) if s == "3" => self.switch_theme(2, window),
+            Key::Character(ref s) if s == "4" => self.switch_theme(3, window),
+            Key::Character(ref s) if s.eq_ignore_ascii_case("p") => {
+                self.pastel_filter = !self.pastel_filter;
+                self.switch_theme(if self.pastel_filter { 0 } else { 1 }, window);
+            }
+            Key::Character(ref s) if s.eq_ignore_ascii_case("l") => {
+                self.reveal_light = !self.reveal_light;
+            }
             Key::Space => {
                 self.border_mode = self.border_mode.next();
             }
@@ -411,6 +452,13 @@ impl TesseraApp for DemoApp {
         if self.close_requested {
             ctx.should_close = true;
             return false;
+        }
+        if ctx.system_appearance_changed {
+            self.pending_radial_origin = Some(Point::new(ctx.size.width * 0.5, 22.0));
+            self.refresh_system_themes(ctx.system_appearance, ctx.window);
+        }
+        if let Some(origin) = self.pending_radial_origin.take() {
+            ctx.start_radial_transition(origin);
         }
 
         self.theme_spring.step(ctx.dt);
@@ -428,7 +476,7 @@ impl TesseraApp for DemoApp {
             self.hover_springs[i].step(ctx.dt);
         }
 
-        for i in 0..3 {
+        for i in 0..4 {
             self.hover_springs[3 + i].set_target(if pills[i].contains(ctx.cursor) {
                 1.0
             } else {
@@ -438,18 +486,18 @@ impl TesseraApp for DemoApp {
         }
 
         for i in 0..4 {
-            self.hover_springs[6 + i].set_target(if cards[i].contains(ctx.cursor) {
+            self.hover_springs[7 + i].set_target(if cards[i].contains(ctx.cursor) {
                 1.0
             } else {
                 0.0
             });
-            self.hover_springs[6 + i].step(ctx.dt);
+            self.hover_springs[7 + i].step(ctx.dt);
         }
 
-        self.aurora_focus.set_target(if hero.contains(ctx.cursor) {
+        self.aurora_focus.set_target(if self.reveal_light && hero.contains(ctx.cursor) {
             1.0
         } else {
-            0.25
+            0.0
         });
         self.aurora_focus.step(ctx.dt);
 
@@ -476,20 +524,11 @@ impl TesseraApp for DemoApp {
         };
         painter.clear(p.bg_base.with_alpha(bg_alpha));
 
-        // Subtle ambient top gradient wash inside the window
-        painter
-            .quad(Rect::new(0.0, 0.0, size.width, 180.0))
-            .gradient(Gradient::vertical(
-                p.accent.with_alpha(0.08),
-                Color::TRANSPARENT,
-            ))
-            .draw();
-
-        // --- Custom TitleBar ---
+        // --- Custom TitleBar (Matte Pastel) ---
         let titlebar_rect = Rect::new(0.0, 0.0, size.width, TITLEBAR_HEIGHT);
         painter
             .quad(titlebar_rect)
-            .fill(p.bg_surface.with_alpha(bg_alpha * 0.85))
+            .fill(p.bg_base.with_alpha(bg_alpha))
             .draw();
         // Hairline separator beneath titlebar
         painter.fill_rounded(
@@ -498,43 +537,38 @@ impl TesseraApp for DemoApp {
             p.border_subtle,
         );
 
-        // Tessera Mosaic Brand Mark (top-left)
+        // Tessera Geometric Brand Mark (top-left)
         let bx = 16.0;
         let by = 11.0;
-        painter
-            .quad(Rect::new(bx, by, 10.0, 10.0))
-            .gradient(Gradient::diagonal(p.accent, p.accent_secondary))
-            .radius(3.0)
-            .draw();
-        painter
-            .quad(Rect::new(bx + 12.0, by, 10.0, 10.0))
-            .fill(p.accent.with_alpha(0.45))
-            .radius(3.0)
-            .draw();
-        painter
-            .quad(Rect::new(bx, by + 12.0, 10.0, 10.0))
-            .fill(p.accent_secondary.with_alpha(0.55))
-            .radius(3.0)
-            .draw();
-        painter
-            .quad(Rect::new(bx + 12.0, by + 12.0, 10.0, 10.0))
-            .fill(p.text_primary.with_alpha(0.85))
-            .radius(3.0)
-            .draw();
+        painter.fill_rounded(Rect::new(bx, by, 9.0, 9.0), 2.5, p.accent);
+        painter.fill_rounded(Rect::new(bx + 11.0, by, 9.0, 9.0), 2.5, p.accent);
+        painter.fill_rounded(Rect::new(bx, by + 11.0, 9.0, 9.0), 2.5, p.accent);
+        painter.fill_rounded(Rect::new(bx + 11.0, by + 11.0, 9.0, 9.0), 2.5, p.accent.with_alpha(0.42));
 
-        // Status pill next to logo (shows focus state via glowing indicator dot)
-        let focus_dot_col = if ctx.focused {
-            p.success
-        } else {
-            p.text_secondary.with_alpha(0.4)
-        };
-        painter
-            .quad(Rect::new(bx + 34.0, 17.0, 9.0, 9.0))
-            .fill(focus_dot_col)
-            .radius(4.5)
-            .draw();
+        painter.text_left_center(
+            "Tessera Demo",
+            Rect::new(bx + 28.0, 0.0, 120.0, TITLEBAR_HEIGHT),
+            13.5,
+            p.text_primary,
+            FontKind::Bold,
+        );
 
-        // Centered Theme Switcher Pills (Obsidian / Glacier / Ember)
+        // Status pill showing Pastel Filter (P) & Reveal Light (L)
+        let status_lbl = format!(
+            "Pastel(P): {}  ·  Işık(L): {}",
+            if self.pastel_filter { "Açık" } else { "Kapalı" },
+            if self.reveal_light { "Açık" } else { "Kapalı" }
+        );
+        let status_r = Rect::new(bx + 148.0, 10.0, 198.0, 24.0);
+        painter
+            .quad(status_r)
+            .fill(p.bg_elevated)
+            .border(1.0, p.border_subtle)
+            .radius(6.0)
+            .draw();
+        painter.text_centered(&status_lbl, status_r, 11.0, p.text_secondary, FontKind::Regular);
+
+        // Centered Theme Switcher Pills (System Pastel / System Raw / Pastel Clay / Velvet Dusk)
         let pills = Self::theme_pill_rects(size);
         for (i, pill) in pills.iter().enumerate() {
             let t = self.themes[i];
@@ -543,20 +577,9 @@ impl TesseraApp for DemoApp {
             let lift = hover * 1.5;
             let r = pill.translate(0.0, -lift);
 
-            if active {
-                painter.shadow(
-                    r,
-                    12.0,
-                    Shadow::elevation(12.0, 3.0, t.palette.accent.with_alpha(0.45)),
-                );
-            }
-
             painter
                 .quad(r)
-                .gradient(Gradient::horizontal(
-                    t.palette.bg_elevated,
-                    t.palette.bg_surface,
-                ))
+                .fill(t.palette.bg_elevated)
                 .border(
                     if active { 1.6 } else { 1.0 },
                     if active {
@@ -623,97 +646,141 @@ impl TesseraApp for DemoApp {
             Border::new(1.8, close_fg),
         );
 
-        // --- Hero Custom WGSL Shader Canvas ---
+        // --- Hero Matte Pastel Architectural Canvas ---
         let (hero, cards) = Self::layout_rects(size);
-        painter.shadow(
-            hero,
-            theme.radius.xl,
-            Shadow::elevation(28.0, 12.0, Color::BLACK.with_alpha(if theme.is_dark { 0.45 } else { 0.16 })),
+        let mut hero_q = painter
+            .quad(hero)
+            .fill(theme.surface_high())
+            .border(1.0, p.border_subtle)
+            .radius(theme.radius.lg);
+        if self.reveal_light {
+            hero_q = hero_q.reveal_light(if theme.is_dark { 0.09 } else { 0.07 }, 220.0);
+        }
+        hero_q.draw();
+
+        // Subtle matte architectural grid inside Hero panel
+        let grid_col = p.border_subtle.with_alpha(if theme.is_dark { 0.35 } else { 0.45 });
+        let mut gx = hero.x + 28.0;
+        while gx < hero.right() - 4.0 {
+            painter.line(Point::new(gx, hero.y + 8.0), Point::new(gx, hero.bottom() - 8.0), 1.0, grid_col);
+            gx += 28.0;
+        }
+        let mut gy = hero.y + 28.0;
+        while gy < hero.bottom() - 4.0 {
+            painter.line(Point::new(hero.x + 8.0, gy), Point::new(hero.right() - 8.0, gy), 1.0, grid_col);
+            gy += 28.0;
+        }
+
+        // Centered Matte Pastel Hero Card Info
+        let hero_badge = Rect::new(hero.x + 24.0, hero.y + 24.0, 176.0, 24.0);
+        painter
+            .quad(hero_badge)
+            .fill(theme.primary_container())
+            .radius(12.0)
+            .draw();
+        painter.text_centered(
+            "Matte Pastel Craft · v1.0",
+            hero_badge,
+            11.0,
+            theme.on_primary_container(),
+            FontKind::Bold,
+        );
+        painter.text_left_center(
+            "Sistem Rengi + OKLCH Mat Pastel Motoru",
+            Rect::new(hero.x + 24.0, hero.y + 56.0, hero.width - 48.0, 32.0),
+            20.0,
+            p.text_primary,
+            FontKind::Bold,
+        );
+        painter.text_left_center(
+            "Sıfır glow, sakin mat pastel yüzeyler, kesilebilir yay fiziği ve opt-in imleç ışığı (L tuşu). 1-4 temalar · P pastel filtresi.",
+            Rect::new(hero.x + 24.0, hero.y + 92.0, hero.width - 48.0, 24.0),
+            12.5,
+            p.text_secondary,
+            FontKind::Regular,
         );
 
-        if let Some(aurora_id) = self.aurora_shader {
-            let shader_params = ShaderParams::new()
-                .with(0, p.bg_elevated.to_linear_array())
-                .with(1, p.accent.to_linear_array())
-                .with(2, p.accent_secondary.to_linear_array())
-                .with(3, [self.aurora_focus.value, 0.0, 0.0, 0.0]);
-            painter.custom_shader(aurora_id, hero, theme.radius.xl, shader_params);
+        // 5-level M3 tonal surface strip inside Hero
+        let strip_y = hero.y + 134.0;
+        let strip_gap = 10.0;
+        let sw_w = ((hero.width - 48.0 - strip_gap * 4.0) / 5.0).max(60.0);
+        let levels = [
+            ("1. Lowest", theme.surface_lowest()),
+            ("2. Low", theme.surface_low()),
+            ("3. Surface", p.bg_surface),
+            ("4. High", theme.surface_high()),
+            ("5. Highest", theme.surface_highest()),
+        ];
+        for (li, (lbl, col)) in levels.iter().enumerate() {
+            let sr = Rect::new(hero.x + 24.0 + li as f32 * (sw_w + strip_gap), strip_y, sw_w, 56.0);
+            painter
+                .quad(sr)
+                .fill(*col)
+                .border(1.0, p.border_subtle)
+                .radius(8.0)
+                .draw();
+            painter.text_left_center(lbl, Rect::new(sr.x + 12.0, sr.y, sr.width - 24.0, sr.height), 11.5, p.text_primary, FontKind::Bold);
         }
 
-        // Subtle crisp glass border around the Hero Shader panel
-        painter.stroke_rounded(hero, theme.radius.xl, Border::new(1.2, p.border_strong));
-
-        // Floating glassmorphic HUD badges inside the Hero panel
-        let hud = Rect::new(hero.x + 22.0, hero.bottom() - 62.0, 220.0, 40.0);
+        // Bottom HUD bar inside Hero panel
+        let hud = Rect::new(hero.x + 24.0, hero.bottom() - 56.0, 290.0, 36.0);
         painter
             .quad(hud)
-            .fill(p.bg_base.with_alpha(0.55))
-            .border(1.0, p.border_strong)
-            .radius(theme.radius.md)
+            .fill(theme.surface_low())
+            .border(1.0, p.border_subtle)
+            .radius(theme.radius.sm)
             .draw();
-        // 3 animated pulse dots inside the HUD
-        for i in 0..3 {
-            let phase = ((ctx.time * 2.4 - i as f32 * 0.5).sin() * 0.5 + 0.5).clamp(0.25, 1.0);
-            let dot_col = if i == 0 {
-                p.accent
-            } else if i == 1 {
-                p.accent_secondary
-            } else {
-                p.success
-            };
-            painter.fill_rounded(
-                Rect::new(hud.x + 16.0 + i as f32 * 18.0, hud.y + 15.0, 10.0, 10.0),
-                5.0,
-                dot_col.with_alpha(phase),
-            );
-        }
-        // Decorative progress bar inside HUD
-        let bar_bg = Rect::new(hud.x + 80.0, hud.y + 16.0, 122.0, 8.0);
-        painter.fill_rounded(bar_bg, 4.0, p.border_subtle);
-        let progress = (ctx.time * 0.35).sin() * 0.35 + 0.55;
-        painter
-            .quad(Rect::new(bar_bg.x, bar_bg.y, bar_bg.width * progress, bar_bg.height))
-            .gradient(Gradient::horizontal(p.accent, p.accent_secondary))
-            .radius(4.0)
-            .draw();
+        let active_name = match self.active_theme_idx {
+            0 => "Sistem (Mat Pastel)",
+            1 => "Sistem (Ham Renk)",
+            2 => "Warm Clay",
+            _ => "Velvet Dusk",
+        };
+        painter.text_left_center(
+            &format!("Aktif Tema: {active_name}"),
+            Rect::new(hud.x + 14.0, hud.y, hud.width - 28.0, hud.height),
+            12.0,
+            p.text_primary,
+            FontKind::Bold,
+        );
 
         // --- Bottom 4 Interactive Control Cards ---
         for (i, base_card) in cards.iter().enumerate() {
-            let hover = self.hover_springs[6 + i].value;
-            let card = base_card.translate(0.0, -hover * 5.0);
+            let hover = self.hover_springs[7 + i].value;
+            let card = base_card.translate(0.0, -hover * 4.0);
 
             painter.shadow(
                 card,
                 theme.radius.lg,
                 Shadow::elevation(
-                    14.0 + hover * 10.0,
-                    6.0 + hover * 4.0,
-                    Color::BLACK.with_alpha(if theme.is_dark { 0.35 } else { 0.12 }),
+                    12.0 + hover * 6.0,
+                    4.0 + hover * 2.0,
+                    Color::BLACK.with_alpha(if theme.is_dark { 0.24 } else { 0.08 }),
                 ),
             );
 
-            painter
+            let mut card_q = painter
                 .quad(card)
-                .gradient(Gradient::vertical(
-                    p.bg_elevated.lerp(p.bg_hover, hover * 0.65),
-                    p.bg_surface,
-                ))
+                .fill(p.bg_elevated.lerp(p.bg_hover, hover * 0.5))
                 .border(
-                    1.0 + hover * 0.8,
-                    p.border_subtle.lerp(p.accent, hover * 0.85),
+                    1.0 + hover * 0.5,
+                    p.border_subtle.lerp(p.accent, hover * 0.65),
                 )
-                .radius(theme.radius.lg)
-                .draw();
+                .radius(theme.radius.lg);
+            if self.reveal_light {
+                card_q = card_q.reveal_light(if theme.is_dark { 0.09 } else { 0.07 }, 160.0);
+            }
+            card_q.draw();
 
             let inner = card.inset(16.0);
 
             match i {
-                // Card 0: Window Border Style Selector (visual icon + 4 state dots)
+                // Card 0: Window Border Style Selector
                 0 => {
                     let preview = Rect::new(inner.x, inner.y, 44.0, 32.0);
                     let preview_bw = match self.border_mode {
                         BorderMode::AccentCrisp => 1.5,
-                        BorderMode::ThickGradient => 3.5,
+                        BorderMode::ThickGradient => 3.0,
                         BorderMode::PrismaticShader => 2.5,
                         BorderMode::Borderless => 0.0,
                     };
@@ -721,15 +788,17 @@ impl TesseraApp for DemoApp {
                         .quad(preview)
                         .fill(p.bg_base)
                         .border(preview_bw, p.accent)
-                        .radius(7.0)
+                        .radius(6.0)
                         .draw();
+                    painter.text_left_center("Pencere Çerçevesi", Rect::new(inner.x, inner.y + 42.0, inner.width, 20.0), 13.0, p.text_primary, FontKind::Bold);
+                    painter.text_left_center("Tıkla: ince / kalın / shader", Rect::new(inner.x, inner.y + 62.0, inner.width, 18.0), 11.2, p.text_secondary, FontKind::Regular);
                     draw_state_dots(painter, inner, 4, self.border_mode.index(), p.accent, p.border_strong);
                 }
 
                 // Card 1: Window Corner Rounding Selector (Round / Small / Square)
                 1 => {
                     let preview_r = match self.corners {
-                        WindowCorners::Round | WindowCorners::Default => 12.0,
+                        WindowCorners::Round | WindowCorners::Default => 10.0,
                         WindowCorners::RoundSmall => 5.0,
                         WindowCorners::Square => 0.0,
                     };
@@ -740,10 +809,13 @@ impl TesseraApp for DemoApp {
                     };
                     painter
                         .quad(Rect::new(inner.x, inner.y, 44.0, 32.0))
-                        .gradient(Gradient::diagonal(p.accent_secondary, p.accent))
+                        .fill(theme.primary_container())
+                        .border(1.2, p.accent)
                         .radius(preview_r)
                         .draw();
-                    draw_state_dots(painter, inner, 3, active_idx, p.accent_secondary, p.border_strong);
+                    painter.text_left_center("Win11 DWM Köşe", Rect::new(inner.x, inner.y + 42.0, inner.width, 20.0), 13.0, p.text_primary, FontKind::Bold);
+                    painter.text_left_center("Yuvarlak / Hafif / Keskin", Rect::new(inner.x, inner.y + 62.0, inner.width, 18.0), 11.2, p.text_secondary, FontKind::Regular);
+                    draw_state_dots(painter, inner, 3, active_idx, p.accent, p.border_strong);
                 }
 
                 // Card 2: DWM System Backdrop Selector (Opaque / Mica / Acrylic)
@@ -753,19 +825,20 @@ impl TesseraApp for DemoApp {
                         SystemBackdrop::Mica => 1,
                         SystemBackdrop::Acrylic | SystemBackdrop::MicaAlt => 2,
                     };
-                    // Layered translucent glass panes icon
                     painter.fill_rounded(
                         Rect::new(inner.x, inner.y + 4.0, 28.0, 26.0),
-                        7.0,
-                        p.accent.with_alpha(0.85),
+                        6.0,
+                        theme.ok_container(),
                     );
                     painter
                         .quad(Rect::new(inner.x + 14.0, inner.y, 28.0, 26.0))
-                        .fill(p.bg_surface.with_alpha(0.55))
+                        .fill(p.bg_surface.with_alpha(0.72))
                         .border(1.2, p.border_strong)
-                        .radius(7.0)
+                        .radius(6.0)
                         .draw();
-                    draw_state_dots(painter, inner, 3, active_idx, p.warning, p.border_strong);
+                    painter.text_left_center("Arka Plan Materyali", Rect::new(inner.x, inner.y + 42.0, inner.width, 20.0), 13.0, p.text_primary, FontKind::Bold);
+                    painter.text_left_center("Opak / Mica / Acrylic", Rect::new(inner.x, inner.y + 62.0, inner.width, 18.0), 11.2, p.text_secondary, FontKind::Regular);
+                    draw_state_dots(painter, inner, 3, active_idx, p.success, p.border_strong);
                 }
 
                 // Card 3: Bouncy Spring Physics Visualizer
@@ -864,13 +937,14 @@ fn draw_state_dots(
 }
 
 fn main() {
-    let config = WindowConfig::new("Tessera — Phase 1 Engine Showcase")
+    let sys = query_system_appearance();
+    let config = WindowConfig::new("Tessera — Matte Pastel System Demo")
         .with_size(1120.0, 720.0)
         .with_min_size(640.0, 440.0)
         .with_chrome(ChromeMode::CustomBorderless)
         .with_corners(WindowCorners::Round)
         .with_native_border(NativeBorder::Hidden)
-        .with_dark_mode(true);
+        .with_dark_mode(sys.is_dark);
 
-    tessera::run(config, DemoApp::new());
+    tessera::run(config, DemoApp::new(sys));
 }

@@ -10,6 +10,7 @@ members = [
     "crates/tessera-render",
     "crates/tessera-ui",
     "crates/tessera",
+    "crates/tessera_studio_mvp",
     "examples/demo",
     "examples/showcase",
 ]
@@ -20,6 +21,7 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
+accesskit = "0.17"
 bytemuck = { version = "1.22", features = ["derive"] }
 fontdue = "0.9"
 pollster = "0.4"
@@ -30,6 +32,9 @@ windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_Registry",
     "Win32_UI_Controls",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",

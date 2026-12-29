@@ -29,16 +29,18 @@ impl ShaderParams {
     }
 }
 
-/// GPU global uniform buffer for the built-in SDF quad pipeline.
+/// GPU global uniform buffer for the built-in SDF quad pipeline (32-byte aligned).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub(crate) struct QuadGlobals {
     pub viewport_size: [f32; 2],
     pub time: f32,
     pub scale_factor: f32,
+    pub cursor_pos: [f32; 2],
+    pub _pad: [f32; 2],
 }
 
-/// Per-instance GPU data for SDF rounded rectangles, borders, gradients, specular rim, and shadows.
+/// Per-instance GPU data for SDF rounded rectangles, borders, gradients, specular rim, opt-in reveal light, and shadows.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub(crate) struct QuadInstance {
@@ -50,7 +52,7 @@ pub(crate) struct QuadInstance {
     pub radii: [f32; 4],
     /// `[border_width, gradient_angle, blur_sigma, grain]`
     pub params: [f32; 4],
-    /// `[top_highlight_alpha, 0.0, 0.0, 0.0]`
+    /// `[top_highlight_alpha, reveal_light_alpha, reveal_light_radius_phys, 0.0]`
     pub effects: [f32; 4],
 }
 
@@ -79,6 +81,8 @@ struct Globals {
     viewport_size: vec2<f32>,
     time: f32,
     scale_factor: f32,
+    cursor_pos: vec2<f32>,
+    _pad: vec2<f32>,
 };
 
 @group(0) @binding(0)
@@ -234,6 +238,15 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         fill = vec4<f32>(mix(fill.rgb, vec3<f32>(1.0), hl), fill.a);
     }
 
+    // Opt-in pointer-following reveal light (`reveal_light: true`, OFF by default -> effects.y == 0.0)
+    let reveal_alpha = in.effects.y;
+    if (reveal_alpha > 0.001 && fill.a > 0.02) {
+        let reveal_r = max(in.effects.z, 64.0 * globals.scale_factor);
+        let d_cur = length(in.pixel_pos - globals.cursor_pos);
+        let radial = pow(clamp(1.0 - d_cur / reveal_r, 0.0, 1.0), 2.0);
+        fill = vec4<f32>(mix(fill.rgb, vec3<f32>(1.0), radial * reveal_alpha), fill.a);
+    }
+
     var final_col = fill;
     if (border_width > 0.0 && in.border_color.a > 0.0) {
         let inner_dist = dist + border_width;
@@ -347,6 +360,8 @@ struct Globals {
     viewport_size: vec2<f32>,
     time: f32,
     scale_factor: f32,
+    cursor_pos: vec2<f32>,
+    _pad: vec2<f32>,
 };
 
 @group(0) @binding(0)
@@ -446,6 +461,8 @@ struct Globals {
     viewport_size: vec2<f32>,
     time: f32,
     scale_factor: f32,
+    cursor_pos: vec2<f32>,
+    _pad: vec2<f32>,
 };
 
 @group(0) @binding(0)
@@ -544,5 +561,68 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         discard;
     }
     return vec4<f32>(col.rgb, a);
+}
+"#;
+
+/// Uniforms for the GPU circular radial reveal transition (View Transitions API equivalent).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+pub(crate) struct RadialTransitionUniforms {
+    pub origin_px: [f32; 2],
+    pub radius_px: f32,
+    pub feather_px: f32,
+    pub surf_size: [f32; 2],
+    pub _pad: [f32; 2],
+}
+
+/// Fullscreen triangle shader that reveals the live frame inside a growing circle
+/// while keeping the frozen previous frame snapshot outside the circle.
+pub(crate) const RADIAL_TRANSITION_WGSL: &str = r#"
+struct RadialUniforms {
+    origin_px: vec2<f32>,
+    radius_px: f32,
+    feather_px: f32,
+    surf_size: vec2<f32>,
+    _pad: vec2<f32>,
+};
+
+@group(0) @binding(0)
+var old_tex: texture_2d<f32>;
+
+@group(0) @binding(1)
+var old_sampler: sampler;
+
+@group(0) @binding(2)
+var<uniform> u: RadialUniforms;
+
+struct VertexOutput {
+    @builtin(position) clip_pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) vid: u32) -> VertexOutput {
+    var pos = array<vec2<f32>, 3>(
+        vec2<f32>(-1.0, -1.0),
+        vec2<f32>(3.0, -1.0),
+        vec2<f32>(-1.0, 3.0),
+    );
+    let p = pos[vid];
+    var out: VertexOutput;
+    out.clip_pos = vec4<f32>(p, 0.0, 1.0);
+    out.uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+    return out;
+}
+
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    let old_col = textureSampleLevel(old_tex, old_sampler, in.uv, 0.0);
+    let d = distance(in.clip_pos.xy, u.origin_px);
+    let f = max(u.feather_px, 0.5);
+    let mask = smoothstep(u.radius_px - f, u.radius_px + f, d);
+    if (mask <= 0.001) {
+        discard;
+    }
+    return vec4<f32>(old_col.rgb, old_col.a * mask);
 }
 "#;

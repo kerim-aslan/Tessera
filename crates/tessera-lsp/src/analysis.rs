@@ -655,3 +655,49 @@ pub fn lsp_range(start_line: u32, start_col: u32, end_line: u32, end_col: u32) -
         ),
     ])
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lsp_validates_new_default_kit_widgets_and_theme_tokens_with_zero_diagnostics() {
+        let src = r#"
+window("App") {
+    theme: "system"
+    pastel_filter: true
+    density: "regular"
+    bg: theme.surface_low
+
+    menu_bar { items: app.menus }
+    row {
+        nav_rail(app.tab) { items: app.nav, material: "glass" }
+        boxed_list("Tercihler") {
+            switch_row("Pastel") { checked: true }
+            action_row("Tema") { chevron: true }
+        }
+        button("Tamam") {
+            variant: "tonal"
+            tone: "primary"
+            bg: theme.primary_container
+            color: theme.on_primary_container
+            reveal_light: false
+        }
+        split_button("Çalıştır") { tone: "primary" }
+        accordion("Detay") { expanded: false }
+        avatar("KA") { status: "online" }
+        empty_state("Boş") { action_label: "Ekle" }
+    }
+    toast("Silindi") { open: true, action_label: "Geri Al" }
+}
+"#;
+        let diags = analyze_diagnostics(src);
+        assert!(diags.is_empty(), "Unexpected diagnostics: {diags:?}");
+
+        let token_completions = completions_at("    bg: theme.pri", 0, 17);
+        assert!(!token_completions.is_empty());
+        assert!(!enum_values_for_prop("material").is_empty());
+        assert!(!enum_values_for_prop("density").is_empty());
+        assert!(!enum_values_for_prop("elevation").is_empty());
+    }
+}
