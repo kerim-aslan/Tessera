@@ -351,6 +351,7 @@ impl TesseraApp for DemoApp {
             PointerEvent::Pressed {
                 button: MouseButton::Left,
                 position,
+                ..
             } => {
                 self.cursor = position;
                 let size = self.window_size;

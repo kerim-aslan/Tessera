@@ -26,32 +26,43 @@ pub mod widgets_studio;
 pub use accessibility::{from_a11y_id, to_a11y_id, A11yBridge};
 pub use dnd::{DragDropState, DragPayload, MarqueeSelection};
 pub use dock::{
-    close_tab, dock_drag_tab, dock_tab_hit_test, draw_dock_space, hit_test_dock_drop_zone,
-    layout_dock_tree, move_tab_to_zone, preview_rect_for_zone, select_tab, set_split_ratio,
-    DockDirection, DockDividerRect, DockDragEvent, DockDropZone, DockLayout, DockLeafRect,
-    DockNode, DockSpaceState, DockTab, DockTabHit,
+    close_tab, dock_drag_tab, dock_drag_tab_with_tear_off, dock_tab_hit_test, draw_dock_space,
+    draw_dock_space_animated, hit_test_dock_drop_zone, layout_dock_tree, move_tab_to_zone,
+    preview_rect_for_zone, reattach_tab, select_tab, set_split_ratio, DockAnimState,
+    DockDirection, DockDividerRect, DockDragEvent, DockDragOutcome, DockDropZone, DockLayout,
+    DockLeafRect, DockNode, DockSpaceState, DockTab, DockTabHit,
+};
+pub use widgets_data::{
+    curve_editor_add_point, curve_editor_apply_tangent_mode, curve_editor_delete_selected,
+    curve_editor_hit_test, curve_to_screen, draw_curve_editor, screen_to_curve,
+    CurveEditorDragHelper, CurveHit,
 };
 pub use widgets_kit::{
-    draw_button, draw_scrollbar, draw_segmented, segmented_hit_test, ButtonVariant, ScrollAreaState,
+    draw_accordion_frame_animated, draw_button, draw_button_animated, draw_menu_bar_popup,
+    draw_scrollbar, draw_segmented, draw_segmented_animated, menu_bar_on_click, menu_bar_on_key,
+    menu_bar_on_pointer_move, segmented_hit_test, AccordionAnimState, ButtonAnimState,
+    ButtonVariant, MenuBarMenu, NativeMenuBarState, ScrollAreaState, SegmentedAnimState,
 };
 pub use widgets_overlay::{draw_tooltip_badge, TooltipItem, TooltipManager};
 pub use widgets_studio::{
-    draw_scrub_editable, draw_text_input, draw_vec_input_editable, draw_vertical_icon_tabs,
-    vertical_icon_tabs_hit_test, NumericEditState, TextInputState, VerticalIconTab,
+    draw_scrub_editable, draw_text_input, draw_timeline_interactive, draw_vec_input_editable,
+    draw_vertical_icon_tabs, draw_vertical_icon_tabs_animated, timeline_hit_test_interactive,
+    timeline_layout, vertical_icon_tabs_hit_test, NumericEditState, TextInputState, TimelineDrag,
+    TimelineHit, TimelineLayout, TimelineViewState, VerticalIconTab, VerticalTabsAnimState,
 };
 pub use icons::draw_named_icon;
 pub use runtime::{HitRegionSnapshot, TessRuntime};
 pub use text_edit::TextEditState;
 pub use tree::{
     AlertDialogState, AlignKind, AnchorKind, ColorWheelState, CommandItem, CrumbItem,
-    CurveEditorState, CurvePoint, DatePickerState, DrawerPanelState, DropZoneState,
+    CurveChannel, CurveEditorState, CurvePoint, DatePickerState, DrawerPanelState, DropZoneState,
     FloatingPanelState, GraphEdge, GraphNode, GridItem, HistoryItem, HistoryListState,
     HotkeyInputState, LayerItem, LayoutStyle, LogEntry, MenuItem, MultiSelectState, NavItem,
     NodeGraphState, NodeId, NotificationItem, NotificationStackState, PaginationState,
     PathBarState, RadialMenuState, RangeSliderState, ScopeId, SearchFilterBarState, SelectOption,
-    SparklineState, SplitDropdownPanelState, TabItem, TableColumn, TableRow, TimePickerState,
-    TimelineTrack, ToolItem, TooltipCardState, TreeItem, UiNode, UiTree, UnitInputState,
-    VirtualGridState, VisualStyle, WidgetKind, WizardStepsState,
+    SparklineState, SplitDropdownPanelState, TabItem, TableColumn, TableRow, TangentMode,
+    TimePickerState, TimelineTrack, ToolItem, TooltipCardState, TreeItem, UiNode, UiTree,
+    UnitInputState, VirtualGridState, VisualStyle, WidgetKind, WizardStepsState,
 };
 pub use value::{parse_hex_color, ActionEvent, Bindings, UiValue};
 pub use virtual_scroll::{VirtualRange, VirtualWindow};
@@ -115,10 +126,7 @@ mod tests {
 
         let p = Point::new(50.0, 16.0);
         rt.on_pointer(
-            PointerEvent::Pressed {
-                button: MouseButton::Left,
-                position: p,
-            },
+            PointerEvent::pressed(MouseButton::Left, p),
             &bindings,
         );
         rt.on_pointer(
@@ -148,10 +156,7 @@ mod tests {
 
         // Focus near end of input
         rt.on_pointer(
-            PointerEvent::Pressed {
-                button: MouseButton::Left,
-                position: Point::new(150.0, 16.0),
-            },
+            PointerEvent::pressed(MouseButton::Left, Point::new(150.0, 16.0),),
             &bindings,
         );
         // Move left once and insert 'X' -> "aXb"
@@ -313,10 +318,7 @@ mod tests {
 
         let p = Point::new(50.0, 50.0);
         let (consumed, actions1) = rt.on_pointer(
-            PointerEvent::Pressed {
-                button: MouseButton::Left,
-                position: p,
-            },
+            PointerEvent::pressed(MouseButton::Left, p),
             &bindings,
         );
         let (_, actions2) = rt.on_pointer(
@@ -356,10 +358,7 @@ mod tests {
         // Click chip A only -> chip A becomes active, chip B stays inactive!
         let p_a = Point::new(20.0, 15.0);
         rt.on_pointer(
-            PointerEvent::Pressed {
-                button: MouseButton::Left,
-                position: p_a,
-            },
+            PointerEvent::pressed(MouseButton::Left, p_a),
             &bindings,
         );
         rt.on_pointer(
@@ -537,10 +536,7 @@ mod tests {
 
         // Click trigger to open dropdown
         rt.on_pointer(
-            PointerEvent::Pressed {
-                button: MouseButton::Left,
-                position: Point::new(80.0, 18.0),
-            },
+            PointerEvent::pressed(MouseButton::Left, Point::new(80.0, 18.0),),
             &bindings,
         );
         // Type "wg" to filter to WGSL and press Enter
@@ -571,10 +567,7 @@ mod tests {
 
         // Click '+' on right edge -> 5
         let (_, actions) = rt.on_pointer(
-            PointerEvent::Pressed {
-                button: MouseButton::Left,
-                position: Point::new(125.0, 17.0),
-            },
+            PointerEvent::pressed(MouseButton::Left, Point::new(125.0, 17.0),),
             &bindings,
         );
         assert_eq!(actions[0].arg_f32(0), Some(5.0));
@@ -614,10 +607,7 @@ mod tests {
 
         // Click textarea, press Enter, type '!'
         rt.on_pointer(
-            PointerEvent::Pressed {
-                button: MouseButton::Left,
-                position: Point::new(200.0, 16.0),
-            },
+            PointerEvent::pressed(MouseButton::Left, Point::new(200.0, 16.0),),
             &bindings,
         );
         let (_, a1) = rt.on_key(Key::Enter, KeyState::Pressed, &bindings);
@@ -627,20 +617,14 @@ mod tests {
 
         // Click chip close button on right edge (y=90..116, x=68)
         let (_, a3) = rt.on_pointer(
-            PointerEvent::Pressed {
-                button: MouseButton::Left,
-                position: Point::new(70.0, 102.0),
-            },
+            PointerEvent::pressed(MouseButton::Left, Point::new(70.0, 102.0),),
             &bindings,
         );
         assert_eq!(a3[0].name, "app.remove_tag");
 
         // Click callout dismiss button on top-right (y=116..176, x=280)
         let (_, a4) = rt.on_pointer(
-            PointerEvent::Pressed {
-                button: MouseButton::Left,
-                position: Point::new(280.0, 134.0),
-            },
+            PointerEvent::pressed(MouseButton::Left, Point::new(280.0, 134.0),),
             &bindings,
         );
         assert_eq!(a4[0].name, "app.dismiss_callout");
@@ -726,10 +710,7 @@ mod tests {
 
         // 1. Click tree folder chevron -> on_toggle("src")
         let (_, acts) = rt.on_pointer(
-            PointerEvent::Pressed {
-                button: MouseButton::Left,
-                position: Point::new(16.0, 18.0),
-            },
+            PointerEvent::pressed(MouseButton::Left, Point::new(16.0, 18.0),),
             &b,
         );
         assert_eq!(acts[0].name, "app.tog_tree");
@@ -737,10 +718,7 @@ mod tests {
 
         // 2. Drag splitter handle (~x=298) to x=400 -> ratio updates near 0.4
         rt.on_pointer(
-            PointerEvent::Pressed {
-                button: MouseButton::Left,
-                position: Point::new(300.0, 200.0),
-            },
+            PointerEvent::pressed(MouseButton::Left, Point::new(300.0, 200.0),),
             &b,
         );
         let (_, acts) = rt.on_pointer(PointerEvent::Moved(Point::new(400.0, 200.0)), &b);
@@ -836,10 +814,7 @@ mod tests {
 
         // 1. Click second tool in toolbar (y ~ 48) -> "pencil"
         let (_, acts) = rt.on_pointer(
-            PointerEvent::Pressed {
-                button: MouseButton::Left,
-                position: Point::new(23.0, 52.0),
-            },
+            PointerEvent::pressed(MouseButton::Left, Point::new(23.0, 52.0),),
             &b,
         );
         assert_eq!(acts[0].name, "app.set_tool");
@@ -847,10 +822,7 @@ mod tests {
 
         // 2. Drag scrub control horizontally (x=100 -> 140) -> increases value above 20
         rt.on_pointer(
-            PointerEvent::Pressed {
-                button: MouseButton::Left,
-                position: Point::new(100.0, 240.0),
-            },
+            PointerEvent::pressed(MouseButton::Left, Point::new(100.0, 240.0),),
             &b,
         );
         let (_, acts) = rt.on_pointer(PointerEvent::Moved(Point::new(140.0, 240.0)), &b);
@@ -866,10 +838,7 @@ mod tests {
 
         // 3. Click timeline play button -> app.toggle_play
         let (_, acts) = rt.on_pointer(
-            PointerEvent::Pressed {
-                button: MouseButton::Left,
-                position: Point::new(348.0, 18.0),
-            },
+            PointerEvent::pressed(MouseButton::Left, Point::new(348.0, 18.0),),
             &b,
         );
         assert_eq!(acts[0].name, "app.toggle_play");
@@ -1197,10 +1166,7 @@ mod tests {
         // Clicking switch_row toggles checked and emits on_change(false)
         let sw_rect = rt.tree.get(rt.tree.by_id("sw").unwrap()).unwrap().rect;
         let (handled, actions) = rt.on_pointer(
-            PointerEvent::Pressed {
-                button: MouseButton::Left,
-                position: sw_rect.center(),
-            },
+            PointerEvent::pressed(MouseButton::Left, sw_rect.center()),
             &b,
         );
         assert!(handled);
@@ -1326,13 +1292,13 @@ mod tests {
         // 1. SplitButton: primary fires ONLY on_click (even after Released); trigger fires ONLY on_toggle.
         let sbtn_r = rt.tree.get(rt.tree.by_id("sbtn").unwrap()).unwrap().rect;
         let (pr, tr) = crate::widgets_kit::split_button_rects(sbtn_r);
-        let (_, a1) = rt.on_pointer(PointerEvent::Pressed { button: MouseButton::Left, position: pr.center() }, &b);
+        let (_, a1) = rt.on_pointer(PointerEvent::pressed(MouseButton::Left, pr.center()), &b);
         let (_, a2) = rt.on_pointer(PointerEvent::Released { button: MouseButton::Left, position: pr.center() }, &b);
         assert_eq!(a1.len(), 1);
         assert_eq!(a1[0].name, "app.run_primary");
         assert!(a2.is_empty(), "split_button must NOT double-fire on Released");
 
-        let (_, a1) = rt.on_pointer(PointerEvent::Pressed { button: MouseButton::Left, position: tr.center() }, &b);
+        let (_, a1) = rt.on_pointer(PointerEvent::pressed(MouseButton::Left, tr.center()), &b);
         let (_, a2) = rt.on_pointer(PointerEvent::Released { button: MouseButton::Left, position: tr.center() }, &b);
         assert_eq!(a1.len(), 1);
         assert_eq!(a1[0].name, "app.run_menu");
@@ -1340,13 +1306,13 @@ mod tests {
 
         // 2. Disabled button ignores clicks.
         let dis_r = rt.tree.get(rt.tree.by_id("dis_btn").unwrap()).unwrap().rect;
-        let (_, da1) = rt.on_pointer(PointerEvent::Pressed { button: MouseButton::Left, position: dis_r.center() }, &b);
+        let (_, da1) = rt.on_pointer(PointerEvent::pressed(MouseButton::Left, dis_r.center()), &b);
         let (_, da2) = rt.on_pointer(PointerEvent::Released { button: MouseButton::Left, position: dis_r.center() }, &b);
         assert!(da1.is_empty() && da2.is_empty(), "disabled button must ignore clicks");
 
         // 3. SwitchRow fires ONCE on press (never double-fires on release).
         let sw_r = rt.tree.get(rt.tree.by_id("sw").unwrap()).unwrap().rect;
-        let (_, sa1) = rt.on_pointer(PointerEvent::Pressed { button: MouseButton::Left, position: sw_r.center() }, &b);
+        let (_, sa1) = rt.on_pointer(PointerEvent::pressed(MouseButton::Left, sw_r.center()), &b);
         let (_, sa2) = rt.on_pointer(PointerEvent::Released { button: MouseButton::Left, position: sw_r.center() }, &b);
         assert_eq!(sa1.len(), 1);
         assert_eq!(sa1[0].name, "app.set_pf");
@@ -1354,10 +1320,10 @@ mod tests {
 
         // 4. EmptyState: clicking card body does nothing; clicking action button fires ONCE.
         let emp_r = rt.tree.get(rt.tree.by_id("emp").unwrap()).unwrap().rect;
-        let (_, ea0) = rt.on_pointer(PointerEvent::Pressed { button: MouseButton::Left, position: Point::new(emp_r.x + 20.0, emp_r.y + 20.0) }, &b);
+        let (_, ea0) = rt.on_pointer(PointerEvent::pressed(MouseButton::Left, Point::new(emp_r.x + 20.0, emp_r.y + 20.0)), &b);
         assert!(ea0.is_empty(), "empty_state background must not fire action");
         let emp_btn = crate::widgets_kit::empty_state_action_rect(emp_r, true).unwrap();
-        let (_, ea1) = rt.on_pointer(PointerEvent::Pressed { button: MouseButton::Left, position: emp_btn.center() }, &b);
+        let (_, ea1) = rt.on_pointer(PointerEvent::pressed(MouseButton::Left, emp_btn.center()), &b);
         let (_, ea2) = rt.on_pointer(PointerEvent::Released { button: MouseButton::Left, position: emp_btn.center() }, &b);
         assert_eq!(ea1.len(), 1);
         assert_eq!(ea1[0].name, "app.create_item");
@@ -1367,7 +1333,7 @@ mod tests {
         let rail_r = rt.tree.get(rt.tree.by_id("rail").unwrap()).unwrap().rect;
         assert!((rail_r.width - 216.0).abs() < 1.0);
         let collapse_pos = Point::new(rail_r.center().x, rail_r.y + 18.0);
-        let (_, ra1) = rt.on_pointer(PointerEvent::Pressed { button: MouseButton::Left, position: collapse_pos }, &b);
+        let (_, ra1) = rt.on_pointer(PointerEvent::pressed(MouseButton::Left, collapse_pos), &b);
         assert_eq!(ra1[0].name, "app.set_collapsed");
         assert_eq!(ra1[0].arg_bool(0), Some(true));
         rt.update(0.05, Size::new(1000.0, 720.0), &b);
@@ -1382,9 +1348,9 @@ mod tests {
         // 6. Accordion: closed height equals ACCORDION_HEADER_H; hidden child does NOT intercept clicks.
         let acc_r = rt.tree.get(rt.tree.by_id("acc").unwrap()).unwrap().rect;
         assert!((acc_r.height - crate::widgets_kit::ACCORDION_HEADER_H).abs() < 1.5);
-        let (_, ha) = rt.on_pointer(PointerEvent::Pressed { button: MouseButton::Left, position: Point::new(acc_r.x + 20.0, acc_r.y + 52.0) }, &b);
+        let (_, ha) = rt.on_pointer(PointerEvent::pressed(MouseButton::Left, Point::new(acc_r.x + 20.0, acc_r.y + 52.0)), &b);
         assert!(!ha.iter().any(|e| e.name == "app.hidden_click"), "collapsed accordion child must never fire");
-        let (_, aa) = rt.on_pointer(PointerEvent::Pressed { button: MouseButton::Left, position: Point::new(acc_r.x + 20.0, acc_r.y + 20.0) }, &b);
+        let (_, aa) = rt.on_pointer(PointerEvent::pressed(MouseButton::Left, Point::new(acc_r.x + 20.0, acc_r.y + 20.0)), &b);
         assert_eq!(aa[0].name, "app.on_acc");
         assert_eq!(aa[0].arg_bool(0), Some(true));
 
@@ -1404,7 +1370,7 @@ mod tests {
         }
         let pop_btn_r = rt.tree.get(rt.tree.by_id("pop_btn").unwrap()).unwrap().rect;
         assert!(pop_btn_r.x > 700.0 && pop_btn_r.y < 100.0, "popover button should stay near top_right, got {pop_btn_r:?}");
-        let (_, pa1) = rt.on_pointer(PointerEvent::Pressed { button: MouseButton::Left, position: pop_btn_r.center() }, &b);
+        let (_, pa1) = rt.on_pointer(PointerEvent::pressed(MouseButton::Left, pop_btn_r.center()), &b);
         let (_, pa2) = rt.on_pointer(PointerEvent::Released { button: MouseButton::Left, position: pop_btn_r.center() }, &b);
         assert!(pa1.is_empty() && pa2.len() == 1 && pa2[0].name == "app.pop_action", "popover child button click failed");
 
@@ -1417,18 +1383,18 @@ mod tests {
         // Verify clicking SplitButton while Toast is OPEN still succeeds (no full-screen Toast swallow!).
         let sbtn_r_open = rt.tree.get(rt.tree.by_id("sbtn").unwrap()).unwrap().rect;
         let (pr_open, _) = crate::widgets_kit::split_button_rects(sbtn_r_open);
-        let (_, pass_through) = rt.on_pointer(PointerEvent::Pressed { button: MouseButton::Left, position: pr_open.center() }, &b);
+        let (_, pass_through) = rt.on_pointer(PointerEvent::pressed(MouseButton::Left, pr_open.center()), &b);
         let _ = rt.on_pointer(PointerEvent::Released { button: MouseButton::Left, position: pr_open.center() }, &b);
         assert_eq!(pass_through.len(), 1);
         assert_eq!(pass_through[0].name, "app.run_primary", "open toast must NOT block clicks outside its rect");
 
         let (tr, ar, _) = crate::widgets_kit::toast_layout(Size::new(1000.0, 720.0), true, 1.0, 0.0);
-        let (_, ta_undo) = rt.on_pointer(PointerEvent::Pressed { button: MouseButton::Left, position: ar.unwrap().center() }, &b);
+        let (_, ta_undo) = rt.on_pointer(PointerEvent::pressed(MouseButton::Left, ar.unwrap().center()), &b);
         assert_eq!(ta_undo[0].name, "app.undo");
         let _ = rt.on_pointer(PointerEvent::Released { button: MouseButton::Left, position: ar.unwrap().center() }, &b);
 
         let grab = Point::new(tr.x + 60.0, tr.center().y);
-        let _ = rt.on_pointer(PointerEvent::Pressed { button: MouseButton::Left, position: grab }, &b);
+        let _ = rt.on_pointer(PointerEvent::pressed(MouseButton::Left, grab), &b);
         let _ = rt.on_pointer(PointerEvent::Moved(Point::new(grab.x + 110.0, grab.y)), &b);
         let (_, ta_swipe) = rt.on_pointer(PointerEvent::Released { button: MouseButton::Left, position: Point::new(grab.x + 110.0, grab.y) }, &b);
         assert_eq!(ta_swipe[0].name, "app.close_toast", "swiping toast > 72px should dismiss it");
@@ -2107,7 +2073,7 @@ mod tests {
         let rs = rt.tree.by_id("rs").unwrap();
         let rs_r = rt.tree.get(rs).unwrap().rect;
         let (_, a) = rt.on_pointer(
-            PointerEvent::Pressed { button: MouseButton::Left, position: Point::new(rs_r.right() - 12.0, rs_r.center().y) },
+            PointerEvent::pressed(MouseButton::Left, Point::new(rs_r.right() - 12.0, rs_r.center().y)),
             &b,
         );
         assert_eq!(a[0].name, "app.set_range");
@@ -2210,7 +2176,7 @@ mod tests {
         b.set_bool("app.alert", true);
         rt.update(0.016, Size::new(900.0, 700.0), &b);
         let (_, conf_r, _) = widgets_overlay::alert_dialog_rects(Size::new(900.0, 700.0), 1.0);
-        let (_, a) = rt.on_pointer(PointerEvent::Pressed { button: MouseButton::Left, position: conf_r.center() }, &b);
+        let (_, a) = rt.on_pointer(PointerEvent::pressed(MouseButton::Left, conf_r.center()), &b);
         assert_eq!(a[0].name, "app.confirm_del");
         b.set_bool("app.alert", false);
         rt.update(0.016, Size::new(900.0, 700.0), &b);
@@ -2309,14 +2275,14 @@ mod tests {
         // 2. VirtualGrid hit-test item 0
         let vg = rt.tree.by_id("vg").unwrap();
         let vg_r = rt.tree.get(vg).unwrap().rect;
-        let (_, a) = rt.on_pointer(PointerEvent::Pressed { button: MouseButton::Left, position: Point::new(vg_r.x + 24.0, vg_r.y + 24.0) }, &b);
+        let (_, a) = rt.on_pointer(PointerEvent::pressed(MouseButton::Left, Point::new(vg_r.x + 24.0, vg_r.y + 24.0)), &b);
         assert_eq!(a[0].name, "app.sel_grid");
         assert_eq!(a[0].arg_str(0), Some("g0"));
 
         // 3. HistoryList jump to index 0
         let hl = rt.tree.by_id("hl").unwrap();
         let hl_r = rt.tree.get(hl).unwrap().rect;
-        let (_, a) = rt.on_pointer(PointerEvent::Pressed { button: MouseButton::Left, position: Point::new(hl_r.x + 40.0, hl_r.y + 12.0) }, &b);
+        let (_, a) = rt.on_pointer(PointerEvent::pressed(MouseButton::Left, Point::new(hl_r.x + 40.0, hl_r.y + 12.0)), &b);
         assert_eq!(a[0].name, "app.jump_hist");
         assert_eq!(a[0].arg_f32(0), Some(0.0));
 
@@ -2347,5 +2313,331 @@ mod tests {
             let (cx, cy) = widgets_data::screen_to_curve(ce_r, s, p);
             assert!((cx - 0.5).abs() < 0.06 && (cy - 0.5).abs() < 0.06);
         }
+    }
+
+    #[test]
+    fn numeric_edit_uses_pointer_click_count() {
+        let mut ne = NumericEditState::default();
+        assert!(!ne.handle_press("pos_x", 12.5, 1));
+        assert!(!ne.is_editing("pos_x"));
+        assert!(ne.handle_press("pos_x", 12.5, 2));
+        assert!(ne.is_editing("pos_x"));
+    }
+
+    #[test]
+    fn immediate_mode_spring_animation_states_step_and_settle() {
+        let mut btn = ButtonAnimState::new();
+        assert!(btn.step(true, false, 0.016));
+        for _ in 0..120 {
+            btn.step(true, false, 0.016);
+        }
+        assert!(btn.hover_t() > 0.99);
+
+        let mut seg = SegmentedAnimState::new();
+        let seg_r = Rect::new(0.0, 0.0, 300.0, 32.0);
+        let _ = seg.step(seg_r, 3, 0, 0.016);
+        assert!(seg.step(seg_r, 3, 2, 0.016));
+        let (l0, r0) = seg.span().unwrap();
+        for _ in 0..120 {
+            seg.step(seg_r, 3, 2, 0.016);
+        }
+        let (l1, r1) = seg.span().unwrap();
+        assert!(l1 > l0 && r1 > r0);
+
+        let tabs = vec![
+            VerticalIconTab {
+                id: "obj".into(),
+                icon: "cube".into(),
+                tooltip: "Object".into(),
+            },
+            VerticalIconTab {
+                id: "mat".into(),
+                icon: "palette".into(),
+                tooltip: "Material".into(),
+            },
+        ];
+        let mut vtabs = VerticalTabsAnimState::new();
+        let vrect = Rect::new(0.0, 0.0, 42.0, 200.0);
+        let _ = vtabs.step(vrect, &tabs, "obj", 0.016);
+        assert!(vtabs.step(vrect, &tabs, "mat", 0.016));
+        for _ in 0..120 {
+            vtabs.step(vrect, &tabs, "mat", 0.016);
+        }
+        assert!(vtabs.span().unwrap().0 > vrect.y + 30.0);
+
+        let mut acc = AccordionAnimState::new(false);
+        assert_eq!(acc.animated_height(100.0), widgets_kit::ACCORDION_HEADER_H);
+        assert!(acc.step(true, true, 0.016));
+        for _ in 0..120 {
+            acc.step(true, true, 0.016);
+        }
+        assert!(acc.expand_t() > 0.99);
+        assert!(acc.animated_height(100.0) > widgets_kit::ACCORDION_HEADER_H + 99.0);
+
+        let dock_root = DockNode::Leaf {
+            id: 1,
+            tabs: vec![DockTab::new("a", "Viewport"), DockTab::new("b", "Timeline")],
+            active: 0,
+        };
+        let mut dock_anim = DockAnimState::new();
+        let dock_rect = Rect::new(0.0, 0.0, 800.0, 500.0);
+        assert!(!dock_anim.step(&dock_root, dock_rect, None, 0.016));
+        assert!(dock_anim.step(&dock_root, dock_rect, Some((1, DockDropZone::Right)), 0.016));
+        assert!(dock_anim.preview_alpha.value > 0.0);
+    }
+
+    #[test]
+    fn timeline_layout_round_trip_and_interactions() {
+        let rect = Rect::new(10.0, 20.0, 900.0, 220.0);
+        let dur = 120.0;
+        let lo = timeline_layout(rect, dur, 0.0, dur, 3);
+        for f in [0.0f32, 15.0, 30.0, 60.0, 95.0, 120.0] {
+            let x = lo.frame_to_x(f);
+            let round = lo.x_to_frame(x);
+            assert!((round - f).abs() < 1e-3, "expected {f}, got {round}");
+        }
+
+        let mut tracks = vec![
+            TimelineTrack::new(
+                "Pos",
+                Color::hex(0x6D7AF2),
+                vec![
+                    tree::KeyframePoint {
+                        frame: 10.0,
+                        kind: tree::KeyframeKind::Diamond,
+                    },
+                    tree::KeyframePoint {
+                        frame: 50.0,
+                        kind: tree::KeyframeKind::Circle,
+                    },
+                ],
+            ),
+            TimelineTrack::new(
+                "Rot",
+                Color::hex(0x2FA378),
+                vec![tree::KeyframePoint {
+                    frame: 30.0,
+                    kind: tree::KeyframeKind::Triangle,
+                }],
+            ),
+        ];
+
+        let mut view = TimelineViewState::new(dur);
+        // Transport buttons
+        assert_eq!(
+            timeline_hit_test_interactive(rect, dur, &tracks, &view, lo.first_btn.center()),
+            Some(TimelineHit::JumpFirst)
+        );
+        assert_eq!(
+            timeline_hit_test_interactive(rect, dur, &tracks, &view, lo.prev_key_btn.center()),
+            Some(TimelineHit::JumpPrevKey)
+        );
+        assert_eq!(
+            timeline_hit_test_interactive(rect, dur, &tracks, &view, lo.play_btn.center()),
+            Some(TimelineHit::TogglePlay)
+        );
+        assert_eq!(
+            timeline_hit_test_interactive(rect, dur, &tracks, &view, lo.next_key_btn.center()),
+            Some(TimelineHit::JumpNextKey)
+        );
+        assert_eq!(
+            timeline_hit_test_interactive(rect, dur, &tracks, &view, lo.last_btn.center()),
+            Some(TimelineHit::JumpLast)
+        );
+        assert_eq!(
+            timeline_hit_test_interactive(rect, dur, &tracks, &view, lo.auto_key_btn.center()),
+            Some(TimelineHit::ToggleAutoKey)
+        );
+
+        // Prev / Next keyframe jump
+        assert_eq!(view.prev_keyframe(&tracks, 45.0), Some(30.0));
+        assert_eq!(view.next_keyframe(&tracks, 12.0), Some(30.0));
+
+        // Zoom & pan
+        view.zoom_around(60.0, 0.5, dur);
+        assert!((view.view_end - view.view_start - 60.0).abs() < 1e-2);
+        view.pan_frames(10.0, dur);
+        assert!((view.view_start - 40.0).abs() < 1e-2);
+
+        // Track mute/lock/collapse hit-test
+        let icon_y = lo.body_y + (lo.lane_h - 16.0) * 0.5;
+        assert_eq!(
+            timeline_hit_test_interactive(
+                rect,
+                dur,
+                &tracks,
+                &TimelineViewState::new(dur),
+                Point::new(lo.track_x - 30.0, icon_y + 8.0),
+            ),
+            Some(TimelineHit::ToggleTrackMute(0))
+        );
+        assert_eq!(
+            timeline_hit_test_interactive(
+                rect,
+                dur,
+                &tracks,
+                &TimelineViewState::new(dur),
+                Point::new(lo.track_x - 12.0, icon_y + 8.0),
+            ),
+            Some(TimelineHit::ToggleTrackLock(0))
+        );
+        assert_eq!(
+            timeline_hit_test_interactive(
+                rect,
+                dur,
+                &tracks,
+                &TimelineViewState::new(dur),
+                Point::new(lo.inner.x + 10.0, icon_y + 8.0),
+            ),
+            Some(TimelineHit::ToggleTrackCollapse(0))
+        );
+
+        // Keyframe move & delete
+        let mut full_view = TimelineViewState::new(dur);
+        full_view.selected_keyframes.push((0, 0));
+        full_view.move_selected_keyframes(&mut tracks, 5.0, dur);
+        assert_eq!(tracks[0].keyframes[0].frame, 15.0);
+        let removed = full_view.delete_selected_keyframes(&mut tracks);
+        assert_eq!(removed, 1);
+        assert_eq!(tracks[0].keyframes.len(), 1);
+    }
+
+    #[test]
+    fn curve_editor_multichannel_tangents_and_drag_helper() {
+        let rect = Rect::new(0.0, 0.0, 320.0, 200.0);
+        let mut state = CurveEditorState {
+            points: Vec::new(),
+            min_x: 0.0,
+            max_x: 1.0,
+            min_y: 0.0,
+            max_y: 1.0,
+            snap: 0.0,
+            grid: true,
+            selected_point: None,
+            channels: vec![
+                CurveChannel::new(
+                    "x",
+                    "X",
+                    Color::hex(0xE05A5A),
+                    vec![CurvePoint::new(0.0, 0.0), CurvePoint::new(1.0, 1.0)],
+                ),
+                CurveChannel::new(
+                    "y",
+                    "Y",
+                    Color::hex(0x4CB97A),
+                    vec![CurvePoint::new(0.0, 1.0), CurvePoint::new(1.0, 0.0)],
+                ),
+            ],
+            active_channel: 0,
+            playhead: Some(0.5),
+        };
+
+        let mut helper = CurveEditorDragHelper::new();
+        // Double-click empty area inserts a point into active channel X
+        let mid = curve_to_screen(rect, &state, 0.5, 0.5);
+        assert!(helper.on_pointer_down(rect, &mut state, mid, 2));
+        assert_eq!(state.channels[0].points.len(), 3);
+        assert_eq!(state.selected_point, Some(1));
+
+        // Verify tangent modes
+        curve_editor_apply_tangent_mode(&mut state.channels[0].points, 1, TangentMode::Vector);
+        assert!((state.channels[0].points[1].in_dx - (-0.5 / 3.0)).abs() < 1e-4);
+        curve_editor_apply_tangent_mode(&mut state.channels[0].points, 1, TangentMode::Aligned);
+        let pt = state.channels[0].points[1];
+        // Aligned handles point in opposite directions
+        let dot = pt.in_dx * pt.out_dx + pt.in_dy * pt.out_dy;
+        assert!(dot < 0.0);
+
+        // Hit-test channel Y point
+        let y0 = curve_to_screen(rect, &state, 0.0, 1.0);
+        assert_eq!(
+            curve_editor_hit_test(rect, &state, y0),
+            Some(CurveHit::ChannelPoint {
+                channel: 1,
+                point: 0
+            })
+        );
+
+        // Delete removes selected point from channel X
+        assert!(helper.on_key(&mut state, &Key::Delete));
+        assert_eq!(state.channels[0].points.len(), 2);
+    }
+
+    #[test]
+    fn native_menu_bar_submenu_checkmark_and_keyboard_nav() {
+        let mut menu = NativeMenuBarState::new(vec![
+            MenuBarMenu::new(
+                "File",
+                vec![
+                    MenuItem::action("New", "file.new"),
+                    MenuItem::separator(),
+                    MenuItem::toggle("Auto Save", "file.autosave", true),
+                    MenuItem::submenu(
+                        "Export",
+                        vec![
+                            MenuItem::action(".obj", "export.obj"),
+                            MenuItem::action(".glb", "export.glb"),
+                        ],
+                    ),
+                ],
+            ),
+            MenuBarMenu::new("Edit", vec![MenuItem::action("Undo", "edit.undo")]),
+        ]);
+
+        menu.open_menu = Some(0);
+        // ArrowDown enters item 0 ("New"), skips separator to item 2 ("Auto Save"), then item 3 ("Export")
+        assert_eq!(menu_bar_on_key(&mut menu, &Key::ArrowDown), None);
+        assert_eq!(menu.open_path, vec![0]);
+        assert_eq!(menu_bar_on_key(&mut menu, &Key::ArrowDown), None);
+        assert_eq!(menu.open_path, vec![2]);
+        assert_eq!(menu_bar_on_key(&mut menu, &Key::ArrowDown), None);
+        assert_eq!(menu.open_path, vec![3]);
+        // ArrowRight opens submenu "Export" -> first child ".obj"
+        assert_eq!(menu_bar_on_key(&mut menu, &Key::ArrowRight), None);
+        assert_eq!(menu.open_path, vec![3, 0]);
+        // ArrowDown selects ".glb"
+        assert_eq!(menu_bar_on_key(&mut menu, &Key::ArrowDown), None);
+        assert_eq!(menu.open_path, vec![3, 1]);
+        // Enter activates ".glb" and closes menu
+        assert_eq!(
+            menu_bar_on_key(&mut menu, &Key::Enter),
+            Some("export.glb".to_string())
+        );
+        assert_eq!(menu.open_menu, None);
+    }
+
+    #[test]
+    fn dock_tear_off_and_reattach() {
+        let mut state = DockSpaceState::new(vec![
+            DockTab::new("vp", "Viewport"),
+            DockTab::new("ng", "Node Graph"),
+        ]);
+        let dock_rect = Rect::new(0.0, 0.0, 800.0, 600.0);
+        let layout = layout_dock_tree(state.root.as_ref().unwrap(), dock_rect.inset(1.0));
+        let ng_tab_center = layout.leaves[0].tab_rects[1].1.center();
+
+        assert_eq!(
+            dock_drag_tab_with_tear_off(
+                &mut state,
+                &layout,
+                dock_rect,
+                DockDragEvent::Begin(ng_tab_center),
+            ),
+            DockDragOutcome::Handled
+        );
+
+        let detached = match dock_drag_tab_with_tear_off(
+            &mut state,
+            &layout,
+            dock_rect,
+            DockDragEvent::Drop(Point::new(1000.0, 50.0)),
+        ) {
+            DockDragOutcome::TearOff { tab, .. } => tab,
+            other => panic!("expected TearOff, got {other:?}"),
+        };
+        assert_eq!(detached.id, "ng");
+
+        assert!(reattach_tab(&mut state, detached, 1, DockDropZone::Right));
+        assert!(matches!(state.root, Some(DockNode::Split { .. })));
     }
 }

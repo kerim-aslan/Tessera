@@ -1924,8 +1924,24 @@ fn initial_widget(
             layout.h = Some(180.0);
             WidgetKind::CurveEditor(Box::new(crate::tree::CurveEditorState {
                 points: vec![
-                    crate::tree::CurvePoint { x: 0.0, y: 0.0, in_dx: -0.1, in_dy: 0.0, out_dx: 0.25, out_dy: 0.0 },
-                    crate::tree::CurvePoint { x: 1.0, y: 1.0, in_dx: -0.25, in_dy: 0.0, out_dx: 0.1, out_dy: 0.0 },
+                    crate::tree::CurvePoint {
+                        x: 0.0,
+                        y: 0.0,
+                        in_dx: -0.1,
+                        in_dy: 0.0,
+                        out_dx: 0.25,
+                        out_dy: 0.0,
+                        mode: crate::tree::TangentMode::Auto,
+                    },
+                    crate::tree::CurvePoint {
+                        x: 1.0,
+                        y: 1.0,
+                        in_dx: -0.25,
+                        in_dy: 0.0,
+                        out_dx: 0.1,
+                        out_dy: 0.0,
+                        mode: crate::tree::TangentMode::Auto,
+                    },
                 ],
                 min_x: 0.0,
                 max_x: 1.0,
@@ -1934,6 +1950,9 @@ fn initial_widget(
                 snap: 0.0,
                 grid: true,
                 selected_point: Some(0),
+                channels: Vec::new(),
+                active_channel: 0,
+                playhead: None,
             }))
         }
         "sparkline" | "mini_chart" => {
@@ -3110,6 +3129,8 @@ fn apply_property(n: &mut UiNode, name: &str, v: &UiValue) {
                                     danger,
                                     separator,
                                     disabled,
+                                    checked: m.get("checked").map(UiValue::as_bool),
+                                    children: Vec::new(),
                                 }
                             })
                             .collect();
@@ -3187,6 +3208,8 @@ fn apply_property(n: &mut UiNode, name: &str, v: &UiValue) {
                                 danger: m.get("danger").is_some_and(UiValue::as_bool),
                                 separator: m.get("separator").is_some_and(UiValue::as_bool),
                                 disabled: m.get("disabled").is_some_and(UiValue::as_bool),
+                                checked: m.get("checked").map(UiValue::as_bool),
+                                children: Vec::new(),
                             })
                             .collect();
                     }
@@ -3201,6 +3224,8 @@ fn apply_property(n: &mut UiNode, name: &str, v: &UiValue) {
                                 danger: m.get("danger").is_some_and(UiValue::as_bool),
                                 separator: m.get("separator").is_some_and(UiValue::as_bool),
                                 disabled: m.get("disabled").is_some_and(UiValue::as_bool),
+                                checked: m.get("checked").map(UiValue::as_bool),
+                                children: Vec::new(),
                             })
                             .collect();
                     }
@@ -3522,6 +3547,9 @@ fn apply_property(n: &mut UiNode, name: &str, v: &UiValue) {
                             name,
                             color,
                             keyframes,
+                            muted: m.get("muted").is_some_and(UiValue::as_bool),
+                            locked: m.get("locked").is_some_and(UiValue::as_bool),
+                            collapsed: m.get("collapsed").is_some_and(UiValue::as_bool),
                         }
                     })
                     .collect();

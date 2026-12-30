@@ -253,7 +253,7 @@ pub struct SelectOption {
     pub description: Option<String>,
 }
 
-/// Entry for `context_menu` and popup action menus.
+/// Entry for `context_menu`, native `menu_bar` submenus, and popup action menus.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MenuItem {
     pub label: String,
@@ -263,6 +263,70 @@ pub struct MenuItem {
     pub danger: bool,
     pub separator: bool,
     pub disabled: bool,
+    /// Optional checkmark state (`Some(true)` renders a checkmark, `Some(false)` reserves gutter).
+    pub checked: Option<bool>,
+    /// Nested submenu entries (e.g. `File → Export → .obj/.glb`).
+    pub children: Vec<MenuItem>,
+}
+
+impl MenuItem {
+    pub fn action(label: impl Into<String>, value: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            value: value.into(),
+            icon: None,
+            shortcut: None,
+            danger: false,
+            separator: false,
+            disabled: false,
+            checked: None,
+            children: Vec::new(),
+        }
+    }
+
+    pub fn toggle(label: impl Into<String>, value: impl Into<String>, checked: bool) -> Self {
+        Self {
+            checked: Some(checked),
+            ..Self::action(label, value)
+        }
+    }
+
+    pub fn submenu(label: impl Into<String>, children: Vec<MenuItem>) -> Self {
+        let lbl = label.into();
+        Self {
+            value: lbl.clone(),
+            label: lbl,
+            children,
+            ..Self::action("", "")
+        }
+    }
+
+    pub fn separator() -> Self {
+        Self {
+            separator: true,
+            ..Self::action("", "")
+        }
+    }
+
+    pub fn with_shortcut(mut self, shortcut: impl Into<String>) -> Self {
+        self.shortcut = Some(shortcut.into());
+        self
+    }
+
+    pub fn with_icon(mut self, icon: impl Into<String>) -> Self {
+        self.icon = Some(icon.into());
+        self
+    }
+
+    pub fn with_disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn with_danger(mut self, danger: bool) -> Self {
+        self.danger = danger;
+        self
+    }
 }
 
 /// Entry for `tree_view` hierarchical lists.
@@ -362,6 +426,22 @@ pub struct TimelineTrack {
     pub name: String,
     pub color: Color,
     pub keyframes: Vec<KeyframePoint>,
+    pub muted: bool,
+    pub locked: bool,
+    pub collapsed: bool,
+}
+
+impl TimelineTrack {
+    pub fn new(name: impl Into<String>, color: Color, keyframes: Vec<KeyframePoint>) -> Self {
+        Self {
+            name: name.into(),
+            color,
+            keyframes,
+            muted: false,
+            locked: false,
+            collapsed: false,
+        }
+    }
 }
 
 /// Entry for `nav_rail` / `sidebar` navigation items.
@@ -908,6 +988,16 @@ pub struct VirtualGridState {
     pub scroll_y: f32,
 }
 
+/// Tangent interpolation mode for a `CurvePoint` handle pair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TangentMode {
+    #[default]
+    Auto,
+    Vector,
+    Free,
+    Aligned,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CurvePoint {
     pub x: f32,
@@ -916,6 +1006,50 @@ pub struct CurvePoint {
     pub in_dy: f32,
     pub out_dx: f32,
     pub out_dy: f32,
+    pub mode: TangentMode,
+}
+
+impl CurvePoint {
+    pub fn new(x: f32, y: f32) -> Self {
+        Self {
+            x,
+            y,
+            in_dx: -0.15,
+            in_dy: 0.0,
+            out_dx: 0.15,
+            out_dy: 0.0,
+            mode: TangentMode::Auto,
+        }
+    }
+}
+
+/// Named channel (e.g. X / Y / Z) for multi-channel F-Curve editing.
+#[derive(Debug, Clone)]
+pub struct CurveChannel {
+    pub id: String,
+    pub label: String,
+    pub color: Color,
+    pub points: Vec<CurvePoint>,
+    pub visible: bool,
+    pub locked: bool,
+}
+
+impl CurveChannel {
+    pub fn new(
+        id: impl Into<String>,
+        label: impl Into<String>,
+        color: Color,
+        points: Vec<CurvePoint>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            color,
+            points,
+            visible: true,
+            locked: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -928,6 +1062,12 @@ pub struct CurveEditorState {
     pub snap: f32,
     pub grid: bool,
     pub selected_point: Option<usize>,
+    /// Multi-channel F-Curves (e.g. X/Y/Z). When non-empty, rendered instead of `points`.
+    pub channels: Vec<CurveChannel>,
+    /// Active channel index inside `channels`.
+    pub active_channel: usize,
+    /// Optional synchronized playhead X-coordinate (frame/time).
+    pub playhead: Option<f32>,
 }
 
 #[derive(Debug, Clone)]

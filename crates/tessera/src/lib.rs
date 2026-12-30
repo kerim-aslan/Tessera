@@ -10,16 +10,16 @@ pub use tessera_theme as theme;
 pub use tessera_ui as ui;
 pub use tessera_window as window;
 
-pub use app::{run, FrameContext, TesseraApp};
+pub use app::{run, AppWindowId, FrameContext, TesseraApp};
 
 pub mod prelude {
-    pub use crate::app::{run, FrameContext, TesseraApp};
+    pub use crate::app::{run, AppWindowId, FrameContext, TesseraApp};
     pub use tessera_anim::{Easing, Spring, SpringConfig, Tween};
     pub use tessera_core::{
         Border, BoxConstraints, Color, CornerRadius, CursorGrabMode, CursorIcon, DeviceEvent,
-        Edges, FallbackTextMeasurer, FontKind, GpuBackend, Gradient, HitTestRegion, ImeEvent, Key,
-        KeyState, Modifiers, MouseButton, Point, PointerEvent, PresentMode, Rect, Shadow, Size,
-        TextMeasurer, TextMetrics,
+        Edges, FallbackTextMeasurer, FontKind, GpuAdapterMatch, GpuBackend, Gradient,
+        HitTestRegion, ImeEvent, Key, KeyState, Modifiers, MouseButton, Point, PointerEvent,
+        PresentMode, Rect, Shadow, Size, TextMeasurer, TextMetrics,
     };
     pub use tessera_render::{
         DrawList, Painter, Renderer, RendererConfig, ShaderId, ShaderParams, TextureId,

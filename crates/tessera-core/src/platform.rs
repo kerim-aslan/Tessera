@@ -28,6 +28,19 @@ pub enum PresentMode {
     Immediate,
 }
 
+/// Optional GPU adapter selector for matching a specific physical device across
+/// multi-GPU laptops (Intel + NVIDIA) or external Vulkan producers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum GpuAdapterMatch {
+    /// Let `wgpu` choose based on power preference and surface compatibility.
+    #[default]
+    Auto,
+    /// Match the Vulkan/DXGI adapter whose 8-byte `deviceLUID` equals this value.
+    Luid([u8; 8]),
+    /// Match the Vulkan adapter whose 16-byte `deviceUUID` equals this value.
+    Uuid([u8; 16]),
+}
+
 /// Platform-agnostic clipboard access (UTF-8 text).
 ///
 /// Production builds use `tessera_window::SystemClipboard`; headless tests and

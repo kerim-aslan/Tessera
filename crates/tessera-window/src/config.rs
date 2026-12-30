@@ -1,7 +1,7 @@
 //! Window configuration options including Windows DWM chrome and border control.
 
 use tessera_core::{Color, Size};
-pub use tessera_core::{GpuBackend, PresentMode};
+pub use tessera_core::{GpuAdapterMatch, GpuBackend, PresentMode};
 
 /// How the OS window frame is constructed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -80,6 +80,7 @@ pub struct WindowConfig {
     pub resizable: bool,
     pub backend: GpuBackend,
     pub present_mode: PresentMode,
+    pub adapter_match: GpuAdapterMatch,
 }
 
 impl Default for WindowConfig {
@@ -97,6 +98,7 @@ impl Default for WindowConfig {
             resizable: true,
             backend: GpuBackend::Auto,
             present_mode: PresentMode::AutoVsync,
+            adapter_match: GpuAdapterMatch::Auto,
         }
     }
 }
@@ -156,6 +158,21 @@ impl WindowConfig {
 
     pub fn with_present_mode(mut self, present_mode: PresentMode) -> Self {
         self.present_mode = present_mode;
+        self
+    }
+
+    pub fn with_adapter_match(mut self, adapter_match: GpuAdapterMatch) -> Self {
+        self.adapter_match = adapter_match;
+        self
+    }
+
+    pub fn with_adapter_luid(mut self, luid: [u8; 8]) -> Self {
+        self.adapter_match = GpuAdapterMatch::Luid(luid);
+        self
+    }
+
+    pub fn with_adapter_uuid(mut self, uuid: [u8; 16]) -> Self {
+        self.adapter_match = GpuAdapterMatch::Uuid(uuid);
         self
     }
 }

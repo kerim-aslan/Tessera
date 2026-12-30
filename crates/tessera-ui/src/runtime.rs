@@ -1089,6 +1089,48 @@ impl TessRuntime {
                                         return true;
                                     }
                                 }
+                                crate::widgets_data::CurveHit::ChannelPoint { channel, point } => {
+                                    if let Some(pt) = s
+                                        .channels
+                                        .get_mut(channel)
+                                        .filter(|c| !c.locked)
+                                        .and_then(|c| c.points.get_mut(point))
+                                    {
+                                        pt.x = cx;
+                                        pt.y = cy;
+                                        return true;
+                                    }
+                                }
+                                crate::widgets_data::CurveHit::ChannelOutHandle {
+                                    channel,
+                                    point,
+                                } => {
+                                    if let Some(pt) = s
+                                        .channels
+                                        .get_mut(channel)
+                                        .filter(|c| !c.locked)
+                                        .and_then(|c| c.points.get_mut(point))
+                                    {
+                                        pt.out_dx = cx - pt.x;
+                                        pt.out_dy = cy - pt.y;
+                                        return true;
+                                    }
+                                }
+                                crate::widgets_data::CurveHit::ChannelInHandle {
+                                    channel,
+                                    point,
+                                } => {
+                                    if let Some(pt) = s
+                                        .channels
+                                        .get_mut(channel)
+                                        .filter(|c| !c.locked)
+                                        .and_then(|c| c.points.get_mut(point))
+                                    {
+                                        pt.in_dx = cx - pt.x;
+                                        pt.in_dy = cy - pt.y;
+                                        return true;
+                                    }
+                                }
                             }
                         }
                         false
@@ -1384,6 +1426,7 @@ impl TessRuntime {
             PointerEvent::Pressed {
                 button: MouseButton::Right,
                 position,
+                ..
             } => {
                 self.cursor = position;
                 self.close_open_select();
@@ -1412,6 +1455,7 @@ impl TessRuntime {
             PointerEvent::Pressed {
                 button: MouseButton::Left,
                 position,
+                ..
             } => {
                 self.cursor = position;
 
@@ -2242,6 +2286,21 @@ impl TessRuntime {
                                                 crate::widgets_data::CurveHit::Point(i)
                                                 | crate::widgets_data::CurveHit::OutHandle(i)
                                                 | crate::widgets_data::CurveHit::InHandle(i) => i,
+                                                crate::widgets_data::CurveHit::ChannelPoint {
+                                                    channel,
+                                                    point,
+                                                }
+                                                | crate::widgets_data::CurveHit::ChannelOutHandle {
+                                                    channel,
+                                                    point,
+                                                }
+                                                | crate::widgets_data::CurveHit::ChannelInHandle {
+                                                    channel,
+                                                    point,
+                                                } => {
+                                                    s.active_channel = channel;
+                                                    point
+                                                }
                                             });
                                             self.dragging_curve = Some((hit_id, hit));
                                         }
@@ -2596,7 +2655,7 @@ impl TessRuntime {
                                         }
                                         self.fire_node_change(hit_id, UiValue::Number(f as f64), bindings, &mut actions);
                                     }
-                                    None => {}
+                                    _ => {}
                                 }
                                 return (true, actions);
                             }

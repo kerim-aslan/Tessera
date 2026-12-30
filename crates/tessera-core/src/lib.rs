@@ -13,6 +13,8 @@ pub use input::{
     CursorGrabMode, CursorIcon, DeviceEvent, FileDropEvent, HitTestRegion, ImeEvent, Key,
     KeyState, Modifiers, MouseButton, PenEvent, PointerEvent,
 };
-pub use platform::{ClipboardProvider, GpuBackend, MemoryClipboard, PlatformWindow, PresentMode};
+pub use platform::{
+    ClipboardProvider, GpuAdapterMatch, GpuBackend, MemoryClipboard, PlatformWindow, PresentMode,
+};
 pub use style::{Border, Gradient, Shadow};
 pub use text::{FallbackTextMeasurer, FontKind, TextMeasurer, TextMetrics};

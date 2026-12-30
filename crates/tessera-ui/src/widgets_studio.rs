@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use tessera_anim::Spring;
+use tessera_anim::{Spring, SpringConfig};
 use tessera_core::{Border, Color, Gradient, Point, Rect, Shadow};
 use tessera_render::{FontKind, Painter};
 use tessera_theme::Theme;
@@ -699,30 +699,370 @@ pub fn draw_property_grid_frame(
     }
 }
 
+/// Canonical single-source-of-truth geometry shared by `timeline_hit_test` and `draw_timeline`.
+/// Guarantees `frame_to_x` and `x_to_frame` match with 0.0px error.
+#[derive(Debug, Clone, Copy)]
+pub struct TimelineLayout {
+    pub inner: Rect,
+    pub header_h: f32,
+    pub label_w: f32,
+    pub curve_w: f32,
+    pub track_x: f32,
+    pub track_w: f32,
+    pub body_y: f32,
+    pub body_h: f32,
+    pub lane_h: f32,
+    pub view_start: f32,
+    pub view_end: f32,
+    pub first_btn: Rect,
+    pub prev_key_btn: Rect,
+    pub play_btn: Rect,
+    pub next_key_btn: Rect,
+    pub last_btn: Rect,
+    pub auto_key_btn: Rect,
+}
+
+impl TimelineLayout {
+    #[inline]
+    pub fn frame_span(&self) -> f32 {
+        (self.view_end - self.view_start).max(1.0)
+    }
+
+    #[inline]
+    pub fn frame_to_x(&self, frame: f32) -> f32 {
+        let t = ((frame - self.view_start) / self.frame_span()).clamp(0.0, 1.0);
+        self.track_x + t * self.track_w
+    }
+
+    #[inline]
+    pub fn frame_to_x_unclamped(&self, frame: f32) -> f32 {
+        let t = (frame - self.view_start) / self.frame_span();
+        self.track_x + t * self.track_w
+    }
+
+    #[inline]
+    pub fn x_to_frame(&self, x: f32) -> f32 {
+        let t = ((x - self.track_x) / self.track_w.max(1.0)).clamp(0.0, 1.0);
+        self.view_start + t * self.frame_span()
+    }
+}
+
+/// Computes the canonical geometry for both hit-testing and rendering the `Timeline` widget.
+pub fn timeline_layout(
+    rect: Rect,
+    duration: f32,
+    view_start: f32,
+    view_end: f32,
+    track_count: usize,
+) -> TimelineLayout {
+    let dur = duration.max(1.0);
+    let vs = view_start.clamp(0.0, dur);
+    let ve = if view_end <= vs { dur } else { view_end.clamp(vs + 1.0, dur.max(vs + 1.0)) };
+    let inner = rect.inset(1.0);
+    let header_h = 34.0;
+    let curve_w = if inner.width > 580.0 { 164.0 } else { 0.0 };
+    let label_w = if inner.width > 420.0 { 168.0 } else { 116.0 };
+    let track_x = inner.x + label_w;
+    let track_w = (inner.width - label_w - curve_w - 28.0).max(80.0);
+    let body_y = inner.y + header_h + 1.0;
+    let body_h = (inner.bottom() - body_y).max(40.0);
+    let lane_h = (body_h / track_count.max(1) as f32).clamp(24.0, 32.0);
+
+    let bx = inner.x + 8.0;
+    let by = inner.y + 6.0;
+    let bsz = 22.0;
+    let first_btn = Rect::new(bx, by, bsz, bsz);
+    let prev_key_btn = Rect::new(bx + 24.0, by, bsz, bsz);
+    let play_btn = Rect::new(bx + 48.0, by, 24.0, bsz);
+    let next_key_btn = Rect::new(bx + 74.0, by, bsz, bsz);
+    let last_btn = Rect::new(bx + 98.0, by, bsz, bsz);
+    let auto_key_btn = Rect::new(bx + 122.0, by, bsz, bsz);
+
+    TimelineLayout {
+        inner,
+        header_h,
+        label_w,
+        curve_w,
+        track_x,
+        track_w,
+        body_y,
+        body_h,
+        lane_h,
+        view_start: vs,
+        view_end: ve,
+        first_btn,
+        prev_key_btn,
+        play_btn,
+        next_key_btn,
+        last_btn,
+        auto_key_btn,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum TimelineHit {
     TogglePlay,
     ScrubFrame(f32),
+    JumpFirst,
+    JumpPrevKey,
+    JumpNextKey,
+    JumpLast,
+    ToggleAutoKey,
+    SelectKeyframe { track_idx: usize, key_idx: usize },
+    LoopInHandle,
+    LoopOutHandle,
+    ToggleTrackMute(usize),
+    ToggleTrackLock(usize),
+    ToggleTrackCollapse(usize),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TimelineDrag {
+    Scrub,
+    Keyframe {
+        track_idx: usize,
+        key_idx: usize,
+        start_frame: f32,
+        grab_frame: f32,
+    },
+    LoopIn,
+    LoopOut,
+}
+
+/// Interactive view state for zoom/pan, loop range, auto-key, row scrolling,
+/// keyframe selection, and drag gestures.
+#[derive(Debug, Clone)]
+pub struct TimelineViewState {
+    pub view_start: f32,
+    pub view_end: f32,
+    pub loop_in: Option<f32>,
+    pub loop_out: Option<f32>,
+    pub auto_key: bool,
+    pub scroll_y: f32,
+    pub selected_keyframes: Vec<(usize, usize)>,
+    pub dragging: Option<TimelineDrag>,
+}
+
+impl TimelineViewState {
+    pub fn new(duration: f32) -> Self {
+        Self {
+            view_start: 0.0,
+            view_end: duration.max(1.0),
+            loop_in: None,
+            loop_out: None,
+            auto_key: false,
+            scroll_y: 0.0,
+            selected_keyframes: Vec::new(),
+            dragging: None,
+        }
+    }
+
+    pub fn zoom_around(&mut self, center_frame: f32, factor: f32, duration: f32) {
+        let dur = duration.max(1.0);
+        let cur_span = (self.view_end - self.view_start).max(1.0);
+        let new_span = (cur_span * factor).clamp(4.0_f32.min(dur), dur);
+        let ratio = ((center_frame - self.view_start) / cur_span).clamp(0.0, 1.0);
+        let mut start = center_frame - ratio * new_span;
+        let mut end = start + new_span;
+        if start < 0.0 {
+            start = 0.0;
+            end = new_span.min(dur);
+        }
+        if end > dur {
+            end = dur;
+            start = (dur - new_span).max(0.0);
+        }
+        self.view_start = start;
+        self.view_end = end;
+    }
+
+    pub fn pan_frames(&mut self, delta_frames: f32, duration: f32) {
+        let dur = duration.max(1.0);
+        let span = (self.view_end - self.view_start).max(1.0);
+        let start = (self.view_start + delta_frames).clamp(0.0, (dur - span).max(0.0));
+        self.view_start = start;
+        self.view_end = (start + span).min(dur);
+    }
+
+    pub fn scroll_rows(&mut self, delta_y: f32, track_count: usize, lane_h: f32, body_h: f32) {
+        let max_scroll = (track_count as f32 * lane_h - body_h).max(0.0);
+        self.scroll_y = (self.scroll_y + delta_y).clamp(0.0, max_scroll);
+    }
+
+    pub fn prev_keyframe(&self, tracks: &[TimelineTrack], current_frame: f32) -> Option<f32> {
+        tracks
+            .iter()
+            .filter(|t| !t.muted)
+            .flat_map(|t| t.keyframes.iter().map(|k| k.frame))
+            .filter(|&f| f < current_frame - 0.01)
+            .fold(None, |acc: Option<f32>, f| {
+                Some(acc.map_or(f, |best| best.max(f)))
+            })
+    }
+
+    pub fn next_keyframe(&self, tracks: &[TimelineTrack], current_frame: f32) -> Option<f32> {
+        tracks
+            .iter()
+            .filter(|t| !t.muted)
+            .flat_map(|t| t.keyframes.iter().map(|k| k.frame))
+            .filter(|&f| f > current_frame + 0.01)
+            .fold(None, |acc: Option<f32>, f| {
+                Some(acc.map_or(f, |best| best.min(f)))
+            })
+    }
+
+    pub fn delete_selected_keyframes(&mut self, tracks: &mut [TimelineTrack]) -> usize {
+        let mut removed = 0usize;
+        let mut by_track: Vec<(usize, usize)> = self.selected_keyframes.drain(..).collect();
+        by_track.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+        by_track.dedup();
+        for (ti, ki) in by_track {
+            if let Some(tr) = tracks.get_mut(ti) {
+                if !tr.locked && ki < tr.keyframes.len() {
+                    tr.keyframes.remove(ki);
+                    removed += 1;
+                }
+            }
+        }
+        removed
+    }
+
+    pub fn move_selected_keyframes(
+        &mut self,
+        tracks: &mut [TimelineTrack],
+        delta_frames: f32,
+        duration: f32,
+    ) {
+        let dur = duration.max(1.0);
+        for &(ti, ki) in &self.selected_keyframes {
+            if let Some(tr) = tracks.get_mut(ti) {
+                if tr.locked {
+                    continue;
+                }
+                if let Some(kf) = tr.keyframes.get_mut(ki) {
+                    kf.frame = (kf.frame + delta_frames).clamp(0.0, dur).round();
+                }
+            }
+        }
+    }
 }
 
 pub fn timeline_hit_test(rect: Rect, duration: f32, pos: Point) -> Option<TimelineHit> {
     if !rect.contains(pos) {
         return None;
     }
-    let play_r = Rect::new(rect.x + 10.0, rect.y + 6.0, 26.0, 24.0);
-    if play_r.contains(pos) {
+    let lo = timeline_layout(rect, duration, 0.0, duration, 1);
+    let legacy_play_r = Rect::new(lo.inner.x + 9.0, lo.inner.y + 5.0, 24.0, 24.0);
+    if legacy_play_r.contains(pos) {
         return Some(TimelineHit::TogglePlay);
     }
-    let curve_w = if rect.width > 540.0 { 164.0 } else { 0.0 };
-    let track_x = rect.x + 118.0;
-    let track_w = (rect.width - 118.0 - curve_w - 14.0).max(80.0);
-    if pos.x >= track_x && pos.x <= track_x + track_w {
-        let t = ((pos.x - track_x) / track_w).clamp(0.0, 1.0);
-        return Some(TimelineHit::ScrubFrame((t * duration.max(1.0)).round()));
+    if pos.x >= lo.track_x && pos.x <= lo.track_x + lo.track_w {
+        return Some(TimelineHit::ScrubFrame(lo.x_to_frame(pos.x).round()));
+    }
+    None
+}
+
+/// Full interactive hit-test supporting transport controls, loop handles,
+/// track mute/lock/collapse toggles, keyframe selection, and exact frame scrubbing.
+pub fn timeline_hit_test_interactive(
+    rect: Rect,
+    duration: f32,
+    tracks: &[TimelineTrack],
+    view: &TimelineViewState,
+    pos: Point,
+) -> Option<TimelineHit> {
+    if !rect.contains(pos) {
+        return None;
+    }
+    let lo = timeline_layout(rect, duration, view.view_start, view.view_end, tracks.len());
+
+    // Transport buttons
+    if lo.first_btn.contains(pos) {
+        return Some(TimelineHit::JumpFirst);
+    }
+    if lo.prev_key_btn.contains(pos) {
+        return Some(TimelineHit::JumpPrevKey);
+    }
+    if lo.play_btn.contains(pos) {
+        return Some(TimelineHit::TogglePlay);
+    }
+    if lo.next_key_btn.contains(pos) {
+        return Some(TimelineHit::JumpNextKey);
+    }
+    if lo.last_btn.contains(pos) {
+        return Some(TimelineHit::JumpLast);
+    }
+    if lo.auto_key_btn.contains(pos) {
+        return Some(TimelineHit::ToggleAutoKey);
+    }
+
+    // Loop in/out handles in the ruler header
+    if pos.y >= lo.inner.y && pos.y <= lo.inner.y + lo.header_h {
+        if let Some(lin) = view.loop_in {
+            let lx = lo.frame_to_x_unclamped(lin);
+            if (pos.x - lx).abs() <= 7.0 {
+                return Some(TimelineHit::LoopInHandle);
+            }
+        }
+        if let Some(lout) = view.loop_out {
+            let rx = lo.frame_to_x_unclamped(lout);
+            if (pos.x - rx).abs() <= 7.0 {
+                return Some(TimelineHit::LoopOutHandle);
+            }
+        }
+    }
+
+    // Per-track header toggles & keyframes
+    if pos.y >= lo.body_y && pos.y <= lo.inner.bottom() {
+        for (ti, tr) in tracks.iter().enumerate() {
+            let ly = lo.body_y + ti as f32 * lo.lane_h - view.scroll_y;
+            if ly + lo.lane_h < lo.body_y || ly > lo.inner.bottom() {
+                continue;
+            }
+            if pos.y < ly || pos.y > ly + lo.lane_h {
+                continue;
+            }
+            // Mute / Lock / Collapse compact icons inside label column
+            let icon_y = ly + (lo.lane_h - 16.0) * 0.5;
+            let lock_r = Rect::new(lo.track_x - 20.0, icon_y, 16.0, 16.0);
+            let mute_r = Rect::new(lo.track_x - 38.0, icon_y, 16.0, 16.0);
+            let col_r = Rect::new(lo.inner.x + 4.0, icon_y, 16.0, 16.0);
+            if lock_r.contains(pos) {
+                return Some(TimelineHit::ToggleTrackLock(ti));
+            }
+            if mute_r.contains(pos) {
+                return Some(TimelineHit::ToggleTrackMute(ti));
+            }
+            if col_r.contains(pos) {
+                return Some(TimelineHit::ToggleTrackCollapse(ti));
+            }
+            // Keyframe diamonds (checked before scrub fallback)
+            if !tr.collapsed && !tr.locked && pos.x >= lo.track_x && pos.x <= lo.track_x + lo.track_w {
+                let ky = ly + lo.lane_h * 0.5;
+                for (ki, kf) in tr.keyframes.iter().enumerate() {
+                    if kf.frame < lo.view_start - 0.5 || kf.frame > lo.view_end + 0.5 {
+                        continue;
+                    }
+                    let kx = lo.frame_to_x(kf.frame);
+                    if (pos.x - kx).hypot(pos.y - ky) <= 8.0 {
+                        return Some(TimelineHit::SelectKeyframe {
+                            track_idx: ti,
+                            key_idx: ki,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    if pos.x >= lo.track_x && pos.x <= lo.track_x + lo.track_w {
+        return Some(TimelineHit::ScrubFrame(lo.x_to_frame(pos.x).round()));
     }
     None
 }
 
 /// Renders a keyframe `Timeline` with transport bar, ruler, colored diamond keyframes, playhead & curve preview.
+/// Uses the shared `timeline_layout` helper so playhead rendering matches `timeline_hit_test` with 0.0px offset.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_timeline(
     painter: &mut Painter<'_>,
@@ -736,6 +1076,7 @@ pub fn draw_timeline(
 ) {
     let p = &theme.palette;
     let dur = duration.max(1.0);
+    let lo = timeline_layout(rect, dur, 0.0, dur, tracks.len());
     painter
         .quad(rect)
         .fill(p.bg_elevated.mul_alpha(alpha))
@@ -743,14 +1084,14 @@ pub fn draw_timeline(
         .radius(12.0)
         .draw();
 
-    let inner = rect.inset(1.0);
+    let inner = lo.inner;
     painter.push_clip(inner);
 
-    let header_h = 34.0;
-    let label_w = 116.0;
-    let curve_w = if inner.width > 540.0 { 164.0 } else { 0.0 };
-    let track_x = inner.x + label_w;
-    let track_w = (inner.width - label_w - curve_w - 28.0).max(80.0);
+    let header_h = lo.header_h;
+    let label_w = lo.label_w;
+    let curve_w = lo.curve_w;
+    let track_x = lo.track_x;
+    let track_w = lo.track_w;
 
     // Header transport + tick ruler (rounded top corners so it never bleeds over card radius)
     painter.fill_rounded(
@@ -783,7 +1124,7 @@ pub fn draw_timeline(
     let f_lbl = format!("F {:03}/{:.0}", frame.round() as i32, dur);
     painter.text_left_center(
         &f_lbl,
-        Rect::new(play_r.right() + 7.0, inner.y, 76.0, header_h),
+        Rect::new(play_r.right() + 7.0, inner.y, (label_w - 46.0).max(40.0), header_h),
         10.5,
         p.text_primary.mul_alpha(alpha),
         FontKind::Mono,
@@ -810,9 +1151,9 @@ pub fn draw_timeline(
     }
 
     // Track lanes & diamond keyframes
-    let body_y = inner.y + header_h + 1.0;
-    let body_h = (inner.bottom() - body_y).max(40.0);
-    let lane_h = (body_h / tracks.len().max(1) as f32).clamp(24.0, 32.0);
+    let body_y = lo.body_y;
+    let body_h = lo.body_h;
+    let lane_h = lo.lane_h;
     for (ti, tr) in tracks.iter().enumerate() {
         let ly = body_y + ti as f32 * lane_h;
         if ti % 2 == 1 {
@@ -826,17 +1167,17 @@ pub fn draw_timeline(
         painter.fill_rounded(
             Rect::new(inner.x + 10.0, ly + lane_h * 0.5 - 3.5, 7.0, 7.0),
             3.5,
-            tr.color.mul_alpha(alpha),
+            tr.color.mul_alpha(if tr.muted { 0.35 * alpha } else { alpha }),
         );
         painter.text_left_center(
             &tr.name,
             Rect::new(inner.x + 22.0, ly, label_w - 26.0, lane_h),
             11.2,
-            p.text_secondary.mul_alpha(alpha),
+            p.text_secondary.mul_alpha(if tr.muted { 0.45 * alpha } else { alpha }),
             FontKind::Regular,
         );
         // Subtle span bar between first and last keyframe
-        if tr.keyframes.len() >= 2 {
+        if !tr.collapsed && tr.keyframes.len() >= 2 {
             let k_min = tr
                 .keyframes
                 .iter()
@@ -847,8 +1188,8 @@ pub fn draw_timeline(
                 .iter()
                 .map(|k| k.frame)
                 .fold(f32::NEG_INFINITY, f32::max);
-            let x0 = track_x + (k_min / dur).clamp(0.0, 1.0) * track_w;
-            let x1 = track_x + (k_max / dur).clamp(0.0, 1.0) * track_w;
+            let x0 = lo.frame_to_x(k_min);
+            let x1 = lo.frame_to_x(k_max);
             painter.fill_rounded(
                 Rect::new(x0, ly + lane_h * 0.5 - 2.0, (x1 - x0).max(4.0), 4.0),
                 2.0,
@@ -856,75 +1197,77 @@ pub fn draw_timeline(
             );
         }
         // Typed keyframe markers: Diamond (linear), Circle (smooth/ease), Square (hold), Triangle (spring)
-        for kf in &tr.keyframes {
-            let kx = track_x + (kf.frame / dur).clamp(0.0, 1.0) * track_w;
-            let ky = ly + lane_h * 0.5;
-            let active_kf = (kf.frame - frame).abs() < 2.0;
-            let sz = if active_kf { 5.4 } else { 4.4 };
-            let col = tr.color.mul_alpha(alpha);
-            let core_col = if active_kf { Color::WHITE } else { tr.color }.mul_alpha(alpha);
-            if active_kf {
-                painter.fill_rounded(
-                    Rect::new(kx - sz - 2.5, ky - sz - 2.5, (sz + 2.5) * 2.0, (sz + 2.5) * 2.0),
-                    sz + 2.5,
-                    tr.color.with_alpha(0.24 * alpha),
-                );
-            }
-            match kf.kind {
-                KeyframeKind::Diamond => {
-                    painter.line(Point::new(kx, ky - sz), Point::new(kx + sz, ky), 1.8, col);
-                    painter.line(Point::new(kx + sz, ky), Point::new(kx, ky + sz), 1.8, col);
-                    painter.line(Point::new(kx, ky + sz), Point::new(kx - sz, ky), 1.8, col);
-                    painter.line(Point::new(kx - sz, ky), Point::new(kx, ky - sz), 1.8, col);
+        if !tr.collapsed {
+            for kf in &tr.keyframes {
+                let kx = lo.frame_to_x(kf.frame);
+                let ky = ly + lane_h * 0.5;
+                let active_kf = (kf.frame - frame).abs() < 2.0;
+                let sz = if active_kf { 5.4 } else { 4.4 };
+                let col = tr.color.mul_alpha(if tr.muted { 0.4 * alpha } else { alpha });
+                let core_col = if active_kf { Color::WHITE } else { tr.color }.mul_alpha(alpha);
+                if active_kf {
                     painter.fill_rounded(
-                        Rect::new(kx - sz * 0.55, ky - sz * 0.55, sz * 1.1, sz * 1.1),
-                        1.2,
-                        core_col,
+                        Rect::new(kx - sz - 2.5, ky - sz - 2.5, (sz + 2.5) * 2.0, (sz + 2.5) * 2.0),
+                        sz + 2.5,
+                        tr.color.with_alpha(0.24 * alpha),
                     );
                 }
-                KeyframeKind::Circle => {
-                    let r = sz * 0.95;
-                    painter
-                        .quad(Rect::new(kx - r, ky - r, r * 2.0, r * 2.0))
-                        .fill(if active_kf { Color::WHITE.mul_alpha(alpha) } else { p.bg_elevated.mul_alpha(alpha) })
-                        .border(1.85, col)
-                        .radius(r)
-                        .draw();
-                    let inner_r = (r * 0.42).max(1.5);
-                    painter.fill_rounded(
-                        Rect::new(kx - inner_r, ky - inner_r, inner_r * 2.0, inner_r * 2.0),
-                        inner_r,
-                        col,
-                    );
-                }
-                KeyframeKind::Square => {
-                    let s = sz * 0.88;
-                    painter
-                        .quad(Rect::new(kx - s, ky - s, s * 2.0, s * 2.0))
-                        .fill(core_col)
-                        .border(1.6, col)
-                        .radius(2.0)
-                        .draw();
-                }
-                KeyframeKind::Triangle => {
-                    let top = Point::new(kx, ky - sz * 1.05);
-                    let bl = Point::new(kx - sz * 0.98, ky + sz * 0.82);
-                    let br = Point::new(kx + sz * 0.98, ky + sz * 0.82);
-                    painter.line(top, br, 1.85, col);
-                    painter.line(br, bl, 1.85, col);
-                    painter.line(bl, top, 1.85, col);
-                    painter.fill_rounded(
-                        Rect::new(kx - 2.0, ky - 0.8, 4.0, 4.0),
-                        2.0,
-                        core_col,
-                    );
+                match kf.kind {
+                    KeyframeKind::Diamond => {
+                        painter.line(Point::new(kx, ky - sz), Point::new(kx + sz, ky), 1.8, col);
+                        painter.line(Point::new(kx + sz, ky), Point::new(kx, ky + sz), 1.8, col);
+                        painter.line(Point::new(kx, ky + sz), Point::new(kx - sz, ky), 1.8, col);
+                        painter.line(Point::new(kx - sz, ky), Point::new(kx, ky - sz), 1.8, col);
+                        painter.fill_rounded(
+                            Rect::new(kx - sz * 0.55, ky - sz * 0.55, sz * 1.1, sz * 1.1),
+                            1.2,
+                            core_col,
+                        );
+                    }
+                    KeyframeKind::Circle => {
+                        let r = sz * 0.95;
+                        painter
+                            .quad(Rect::new(kx - r, ky - r, r * 2.0, r * 2.0))
+                            .fill(if active_kf { Color::WHITE.mul_alpha(alpha) } else { p.bg_elevated.mul_alpha(alpha) })
+                            .border(1.85, col)
+                            .radius(r)
+                            .draw();
+                        let inner_r = (r * 0.42).max(1.5);
+                        painter.fill_rounded(
+                            Rect::new(kx - inner_r, ky - inner_r, inner_r * 2.0, inner_r * 2.0),
+                            inner_r,
+                            col,
+                        );
+                    }
+                    KeyframeKind::Square => {
+                        let s = sz * 0.88;
+                        painter
+                            .quad(Rect::new(kx - s, ky - s, s * 2.0, s * 2.0))
+                            .fill(core_col)
+                            .border(1.6, col)
+                            .radius(2.0)
+                            .draw();
+                    }
+                    KeyframeKind::Triangle => {
+                        let top = Point::new(kx, ky - sz * 1.05);
+                        let bl = Point::new(kx - sz * 0.98, ky + sz * 0.82);
+                        let br = Point::new(kx + sz * 0.98, ky + sz * 0.82);
+                        painter.line(top, br, 1.85, col);
+                        painter.line(br, bl, 1.85, col);
+                        painter.line(bl, top, 1.85, col);
+                        painter.fill_rounded(
+                            Rect::new(kx - 2.0, ky - 0.8, 4.0, 4.0),
+                            2.0,
+                            core_col,
+                        );
+                    }
                 }
             }
         }
     }
 
     // Vertical playhead scrubber line
-    let ph_x = track_x + (frame / dur).clamp(0.0, 1.0) * track_w;
+    let ph_x = lo.frame_to_x(frame);
     painter.fill_rounded(
         Rect::new(ph_x - 5.0, inner.y + 4.0, 10.0, 11.0),
         3.0,
@@ -990,6 +1333,234 @@ pub fn draw_timeline(
             Rect::new(dot_x - 4.0, dot_y - 4.0, 8.0, 8.0),
             4.0,
             p.accent_secondary.mul_alpha(alpha),
+        );
+    }
+
+    painter.pop_clip();
+    painter.stroke_rounded(rect, 12.0, Border::new(1.0, p.border_subtle.mul_alpha(alpha)));
+}
+
+/// Renders the full interactive `Timeline` with transport buttons (`|<`, `<◆`, `▶/⏸`, `◆>`, `>|`, `●`),
+/// zoom/pan frame ruler, loop in/out shaded range, mute/lock/collapse toggles,
+/// clipped scrollable dope sheet, and selected keyframe highlights.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_timeline_interactive(
+    painter: &mut Painter<'_>,
+    rect: Rect,
+    frame: f32,
+    duration: f32,
+    playing: bool,
+    tracks: &[TimelineTrack],
+    view: &TimelineViewState,
+    cursor: Point,
+    theme: &Theme,
+    alpha: f32,
+) {
+    let p = &theme.palette;
+    let dur = duration.max(1.0);
+    let lo = timeline_layout(rect, dur, view.view_start, view.view_end, tracks.len());
+    painter
+        .quad(rect)
+        .fill(p.bg_elevated.mul_alpha(alpha))
+        .border(1.0, p.border_subtle.mul_alpha(alpha))
+        .radius(12.0)
+        .draw();
+
+    painter.push_clip(lo.inner);
+
+    // Header bar
+    painter.fill_rounded(
+        Rect::new(lo.inner.x, lo.inner.y, lo.inner.width, lo.header_h),
+        tessera_core::CornerRadius::new(11.0, 11.0, 0.0, 0.0),
+        p.bg_base.with_alpha((if theme.is_dark { 0.55 } else { 0.58 }) * alpha),
+    );
+    painter.fill_rounded(
+        Rect::new(lo.inner.x, lo.inner.y + lo.header_h, lo.inner.width, 1.0),
+        0.0,
+        p.border_subtle.mul_alpha(alpha),
+    );
+
+    // Transport buttons
+    let transport = [
+        (lo.first_btn, "|<", false),
+        (lo.prev_key_btn, "<◆", false),
+        (lo.play_btn, if playing { "||" } else { ">" }, playing),
+        (lo.next_key_btn, "◆>", false),
+        (lo.last_btn, ">|", false),
+    ];
+    for (br, lbl, active) in transport {
+        let hov = br.contains(cursor);
+        let bg = if active {
+            p.accent.mul_alpha(alpha)
+        } else if hov {
+            p.bg_hover.mul_alpha(alpha)
+        } else {
+            p.bg_surface.with_alpha(0.7 * alpha)
+        };
+        painter.fill_rounded(br, 6.0, bg);
+        if br == lo.play_btn {
+            draw_named_icon(
+                painter,
+                if playing { "pause" } else { "play" },
+                br.center(),
+                if playing { p.on_accent } else { p.accent }.mul_alpha(alpha),
+            );
+        } else {
+            painter.text_centered(
+                lbl,
+                br,
+                9.5,
+                p.text_primary.mul_alpha(alpha),
+                FontKind::Mono,
+            );
+        }
+    }
+    // Auto-Key toggle dot
+    painter.fill_rounded(
+        lo.auto_key_btn,
+        6.0,
+        if view.auto_key {
+            p.danger.with_alpha(0.24 * alpha)
+        } else if lo.auto_key_btn.contains(cursor) {
+            p.bg_hover.mul_alpha(alpha)
+        } else {
+            p.bg_surface.with_alpha(0.7 * alpha)
+        },
+    );
+    painter.fill_rounded(
+        Rect::new(lo.auto_key_btn.center().x - 4.0, lo.auto_key_btn.center().y - 4.0, 8.0, 8.0),
+        4.0,
+        (if view.auto_key { p.danger } else { p.text_muted }).mul_alpha(alpha),
+    );
+
+    // Zoomed frame ruler ticks
+    let steps = 6usize;
+    for i in 0..=steps {
+        let t = i as f32 / steps as f32;
+        let tx = lo.track_x + t * lo.track_w;
+        painter.fill_rounded(
+            Rect::new(tx, lo.inner.y + lo.header_h - 7.0, 1.0, 7.0),
+            0.0,
+            p.border_strong.mul_alpha(alpha),
+        );
+        let tick_f = lo.view_start + t * lo.frame_span();
+        let tick_lbl = format!("{}", tick_f.round() as i32);
+        let tick_x = if i == steps { tx - 20.0 } else { tx + 3.0 };
+        painter.text_mono(
+            &tick_lbl,
+            Point::new(tick_x, lo.inner.y + 7.0),
+            9.5,
+            p.text_muted.mul_alpha(alpha),
+        );
+    }
+
+    // Loop In / Out shaded range
+    if let (Some(lin), Some(lout)) = (view.loop_in, view.loop_out) {
+        let lx = lo.frame_to_x(lin.min(lout));
+        let rx = lo.frame_to_x(lin.max(lout));
+        painter.fill_rounded(
+            Rect::new(lx, lo.inner.y + 2.0, (rx - lx).max(2.0), lo.inner.height - 4.0),
+            0.0,
+            p.accent.with_alpha(0.08 * alpha),
+        );
+        painter.fill_rounded(Rect::new(lx - 1.5, lo.inner.y + 2.0, 3.0, lo.header_h - 4.0), 1.5, p.accent.mul_alpha(alpha));
+        painter.fill_rounded(Rect::new(rx - 1.5, lo.inner.y + 2.0, 3.0, lo.header_h - 4.0), 1.5, p.accent.mul_alpha(alpha));
+    }
+
+    // Scrollable dope sheet body
+    let body_clip = Rect::new(lo.inner.x, lo.body_y, lo.inner.width - lo.curve_w, lo.body_h);
+    painter.push_clip(body_clip);
+    for (ti, tr) in tracks.iter().enumerate() {
+        let ly = lo.body_y + ti as f32 * lo.lane_h - view.scroll_y;
+        if ly + lo.lane_h < lo.body_y || ly > lo.inner.bottom() {
+            continue;
+        }
+        if ti % 2 == 1 {
+            painter.fill_rounded(
+                Rect::new(lo.inner.x, ly, lo.track_x + lo.track_w - lo.inner.x + 6.0, lo.lane_h),
+                0.0,
+                p.bg_base.with_alpha(0.32 * alpha),
+            );
+        }
+        let icon_y = ly + (lo.lane_h - 16.0) * 0.5;
+        let col_r = Rect::new(lo.inner.x + 4.0, icon_y, 16.0, 16.0);
+        let mute_r = Rect::new(lo.track_x - 38.0, icon_y, 16.0, 16.0);
+        let lock_r = Rect::new(lo.track_x - 20.0, icon_y, 16.0, 16.0);
+        draw_named_icon(
+            painter,
+            if tr.collapsed { "chevron_right" } else { "chevron_down" },
+            col_r.center(),
+            p.text_muted.mul_alpha(alpha),
+        );
+        painter.fill_rounded(
+            Rect::new(lo.inner.x + 24.0, ly + lo.lane_h * 0.5 - 3.5, 7.0, 7.0),
+            3.5,
+            tr.color.mul_alpha(if tr.muted { 0.35 * alpha } else { alpha }),
+        );
+        painter.text_left_center(
+            &tr.name,
+            Rect::new(lo.inner.x + 36.0, ly, (lo.track_x - lo.inner.x - 78.0).max(20.0), lo.lane_h),
+            11.0,
+            p.text_secondary.mul_alpha(if tr.muted { 0.45 * alpha } else { alpha }),
+            FontKind::Regular,
+        );
+        painter.text_centered(
+            "M",
+            mute_r,
+            9.5,
+            (if tr.muted { p.warning } else { p.text_muted }).mul_alpha(alpha),
+            FontKind::Bold,
+        );
+        painter.text_centered(
+            "L",
+            lock_r,
+            9.5,
+            (if tr.locked { p.accent } else { p.text_muted }).mul_alpha(alpha),
+            FontKind::Bold,
+        );
+
+        if !tr.collapsed {
+            for (ki, kf) in tr.keyframes.iter().enumerate() {
+                if kf.frame < lo.view_start - 0.5 || kf.frame > lo.view_end + 0.5 {
+                    continue;
+                }
+                let kx = lo.frame_to_x(kf.frame);
+                let ky = ly + lo.lane_h * 0.5;
+                let selected = view.selected_keyframes.contains(&(ti, ki));
+                let sz = if selected { 5.8 } else { 4.4 };
+                let col = (if selected { p.accent } else { tr.color })
+                    .mul_alpha(if tr.muted { 0.4 * alpha } else { alpha });
+                let core = if selected { Color::WHITE } else { tr.color }.mul_alpha(alpha);
+                if selected {
+                    painter.fill_rounded(
+                        Rect::new(kx - sz - 3.0, ky - sz - 3.0, (sz + 3.0) * 2.0, (sz + 3.0) * 2.0),
+                        sz + 3.0,
+                        p.accent.with_alpha(0.28 * alpha),
+                    );
+                }
+                painter.line(Point::new(kx, ky - sz), Point::new(kx + sz, ky), 1.8, col);
+                painter.line(Point::new(kx + sz, ky), Point::new(kx, ky + sz), 1.8, col);
+                painter.line(Point::new(kx, ky + sz), Point::new(kx - sz, ky), 1.8, col);
+                painter.line(Point::new(kx - sz, ky), Point::new(kx, ky - sz), 1.8, col);
+                painter.fill_rounded(Rect::new(kx - 2.5, ky - 2.5, 5.0, 5.0), 1.2, core);
+            }
+        }
+    }
+    painter.pop_clip();
+
+    // Playhead synced to view range
+    if frame >= lo.view_start && frame <= lo.view_end {
+        let ph_x = lo.frame_to_x(frame);
+        painter.fill_rounded(
+            Rect::new(ph_x - 5.0, lo.inner.y + 4.0, 10.0, 11.0),
+            3.0,
+            p.accent.mul_alpha(alpha),
+        );
+        painter.line(
+            Point::new(ph_x, lo.inner.y + 15.0),
+            Point::new(ph_x, lo.inner.bottom() - 4.0),
+            1.6,
+            p.accent.mul_alpha(alpha),
         );
     }
 
@@ -1481,6 +2052,140 @@ pub fn vertical_icon_tabs_hit_test(
     }
 }
 
+/// Spring animation state for the sliding active rail indicator inside `draw_vertical_icon_tabs_animated`.
+#[derive(Debug, Clone)]
+pub struct VerticalTabsAnimState {
+    pub top: Spring,
+    pub bottom: Spring,
+    pub init: bool,
+}
+
+impl Default for VerticalTabsAnimState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl VerticalTabsAnimState {
+    pub fn new() -> Self {
+        Self {
+            top: Spring::new(0.0, SpringConfig::new(420.0, 28.0, 1.0)),
+            bottom: Spring::new(0.0, SpringConfig::new(340.0, 26.0, 1.0)),
+            init: false,
+        }
+    }
+
+    pub fn step(
+        &mut self,
+        rect: Rect,
+        tabs: &[VerticalIconTab],
+        active_id: &str,
+        dt: f32,
+    ) -> bool {
+        let item_s = (rect.width - 6.0).clamp(24.0, 36.0);
+        let step_y = item_s + 4.0;
+        let Some(idx) = tabs.iter().position(|t| t.id == active_id) else {
+            return false;
+        };
+        let target_t = rect.y + 6.0 + idx as f32 * step_y;
+        let target_b = target_t + item_s;
+        if !self.init {
+            self.top.snap(target_t);
+            self.bottom.snap(target_b);
+            self.init = true;
+            return false;
+        }
+        if target_t > self.top.value {
+            self.bottom.config = SpringConfig::new(460.0, 30.0, 1.0);
+            self.top.config = SpringConfig::new(300.0, 25.0, 1.0);
+        } else {
+            self.top.config = SpringConfig::new(460.0, 30.0, 1.0);
+            self.bottom.config = SpringConfig::new(300.0, 25.0, 1.0);
+        }
+        self.top.set_target(target_t);
+        self.bottom.set_target(target_b);
+        let m1 = self.top.step(dt);
+        let m2 = self.bottom.step(dt);
+        m1 || m2
+    }
+
+    #[inline]
+    pub fn span(&self) -> Option<(f32, f32)> {
+        self.init.then_some((self.top.value, self.bottom.value))
+    }
+}
+
+/// Renders a compact vertical icon tab rail with a spring-animated sliding pill & left accent rail.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_vertical_icon_tabs_animated(
+    painter: &mut Painter<'_>,
+    rect: Rect,
+    tabs: &[VerticalIconTab],
+    active_id: &str,
+    indicator: Option<(f32, f32)>,
+    cursor: Point,
+    theme: &Theme,
+    alpha: f32,
+) {
+    let p = &theme.palette;
+    painter.fill_rounded(rect, 0.0, p.bg_surface.mul_alpha(alpha));
+    painter.fill_rounded(
+        Rect::new(rect.right() - 1.0, rect.y, 1.0, rect.height),
+        0.0,
+        p.border_subtle.mul_alpha(alpha),
+    );
+
+    let item_s = (rect.width - 6.0).clamp(24.0, 36.0);
+    let active_span = indicator.or_else(|| {
+        let idx = tabs.iter().position(|t| t.id == active_id)?;
+        let y0 = rect.y + 6.0 + idx as f32 * (item_s + 4.0);
+        Some((y0, y0 + item_s))
+    });
+
+    if let Some((y0, y1)) = active_span {
+        let h = (y1 - y0).max(20.0);
+        let ir = Rect::new(rect.center().x - item_s * 0.5, y0, item_s, h);
+        painter
+            .quad(ir)
+            .fill(p.accent.with_alpha(0.20 * alpha))
+            .border(1.0, p.accent.with_alpha(0.55 * alpha))
+            .radius(theme.radius.sm)
+            .draw();
+        painter.fill_rounded(
+            Rect::new(rect.x + 1.0, ir.y + 6.0, 2.5, (ir.height - 12.0).max(6.0)),
+            1.25,
+            p.accent.mul_alpha(alpha),
+        );
+    }
+
+    let mut y = rect.y + 6.0;
+    for tab in tabs {
+        if y + item_s > rect.bottom() {
+            break;
+        }
+        let ir = Rect::new(rect.center().x - item_s * 0.5, y, item_s, item_s);
+        let is_active = tab.id == active_id;
+        let is_hov = ir.contains(cursor);
+        if !is_active && is_hov {
+            painter.fill_rounded(ir, theme.radius.sm, p.bg_hover.with_alpha(0.75 * alpha));
+        }
+        draw_named_icon(
+            painter,
+            &tab.icon,
+            ir.center(),
+            (if is_active {
+                p.accent
+            } else if is_hov {
+                p.text_primary
+            } else {
+                p.text_secondary
+            })
+            .mul_alpha(alpha),
+        );
+        y += item_s + 4.0;
+    }
+}
+
 /// Renders a compact vertical icon tab rail (e.g. `Object | Shading | Modifiers | Sculpt | Physics`).
 pub fn draw_vertical_icon_tabs(
     painter: &mut Painter<'_>,
@@ -1728,6 +2433,19 @@ pub struct NumericEditState {
 }
 
 impl NumericEditState {
+    /// Handles a pointer press event using OS-supplied `click_count`.
+    /// Returns `true` when `click_count >= 2` and inline editing begins.
+    pub fn handle_press(&mut self, id: &str, current_value: f32, click_count: u8) -> bool {
+        if click_count >= 2 {
+            self.begin(id, current_value);
+            self.last_click_id = Some(id.to_string());
+            true
+        } else {
+            self.last_click_id = Some(id.to_string());
+            false
+        }
+    }
+
     /// Registers a click on field `id` at timestamp `now_s`.
     /// Returns `true` when a double-click is detected and inline editing begins.
     pub fn register_click(&mut self, id: &str, current_value: f32, now_s: f32) -> bool {

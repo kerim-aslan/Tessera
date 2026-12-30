@@ -12,8 +12,18 @@ use crate::shader::{
     ShaderId, TexturedInstance, CUSTOM_SHADER_PRELUDE, RADIAL_TRANSITION_WGSL, SDF_LINE_WGSL,
     SDF_QUAD_WGSL, TEXTURED_QUAD_WGSL,
 };
-use tessera_core::{GpuBackend, Point, PresentMode};
+use tessera_core::{GpuAdapterMatch, GpuBackend, Point, PresentMode};
 use crate::text::{FontAtlas, ATLAS_SIZE};
+
+/// Hardware identifier for a Vulkan physical device, used to guarantee matching GPU
+/// selection on dual-GPU laptops (Intel + NVIDIA) and external memory import.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct VulkanDeviceId {
+    pub device_uuid: [u8; 16],
+    pub device_luid: Option<[u8; 8]>,
+    pub vendor_id: u32,
+    pub device_id: u32,
+}
 
 /// Configuration for initializing a windowed `Renderer`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -21,6 +31,7 @@ pub struct RendererConfig {
     pub transparent: bool,
     pub backend: GpuBackend,
     pub present_mode: PresentMode,
+    pub adapter_match: GpuAdapterMatch,
 }
 
 #[derive(Debug)]
@@ -94,6 +105,22 @@ enum Batch {
     },
 }
 
+/// Secondary OS window swapchain surface sharing the primary `Renderer`'s GPU device,
+/// pipelines, font atlas, and textures (including zero-copy Vulkan external textures).
+pub struct SecondarySurface {
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    supported_alpha_modes: Vec<wgpu::CompositeAlphaMode>,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl SecondarySurface {
+    pub fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+}
+
 enum RenderTarget {
     Surface {
         surface: wgpu::Surface<'static>,
@@ -136,11 +163,14 @@ impl RadialTransitionState {
 }
 
 pub struct Renderer {
+    instance: wgpu::Instance,
     target: RenderTarget,
     adapter: wgpu::Adapter,
     device: wgpu::Device,
     queue: wgpu::Queue,
     format: wgpu::TextureFormat,
+    vulkan_external_memory_enabled: bool,
+    vulkan_device_id: Option<VulkanDeviceId>,
 
     // Shared globals uniform
     quad_globals_buf: wgpu::Buffer,
@@ -257,6 +287,185 @@ fn preferred_power_preference() -> wgpu::PowerPreference {
     }
 }
 
+fn parse_hex_bytes<const N: usize>(hex: &str) -> Option<[u8; N]> {
+    let cleaned = hex.trim().replace(['-', ':'], "");
+    if cleaned.len() != N * 2 {
+        return None;
+    }
+    let mut out = [0u8; N];
+    for (i, slot) in out.iter_mut().enumerate() {
+        *slot = u8::from_str_radix(&cleaned[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(out)
+}
+
+fn effective_adapter_match(requested: GpuAdapterMatch) -> GpuAdapterMatch {
+    if requested != GpuAdapterMatch::Auto {
+        return requested;
+    }
+    if let Ok(raw) = std::env::var("TESSERA_GPU_LUID") {
+        if let Some(luid) = parse_hex_bytes::<8>(&raw) {
+            return GpuAdapterMatch::Luid(luid);
+        }
+    }
+    if let Ok(raw) = std::env::var("TESSERA_GPU_UUID") {
+        if let Some(uuid) = parse_hex_bytes::<16>(&raw) {
+            return GpuAdapterMatch::Uuid(uuid);
+        }
+    }
+    GpuAdapterMatch::Auto
+}
+
+fn query_vulkan_device_id(adapter: &wgpu::Adapter) -> Option<VulkanDeviceId> {
+    use ash::vk;
+
+    let info = adapter.get_info();
+    unsafe {
+        adapter.as_hal::<wgpu::hal::api::Vulkan, _, _>(|hal_adapter| {
+            let hal_adapter = hal_adapter?;
+            let raw_inst = hal_adapter.shared_instance().raw_instance();
+            let phys_dev = hal_adapter.raw_physical_device();
+            let props = raw_inst.get_physical_device_properties(phys_dev);
+            if props.api_version < vk::API_VERSION_1_1 {
+                return None;
+            }
+            let mut id_props = vk::PhysicalDeviceIDProperties::default();
+            let mut props2 = vk::PhysicalDeviceProperties2::default().push_next(&mut id_props);
+            raw_inst.get_physical_device_properties2(phys_dev, &mut props2);
+            let device_luid = if id_props.device_luid_valid == vk::TRUE {
+                Some(id_props.device_luid)
+            } else {
+                None
+            };
+            Some(VulkanDeviceId {
+                device_uuid: id_props.device_uuid,
+                device_luid,
+                vendor_id: info.vendor,
+                device_id: info.device,
+            })
+        })
+    }
+}
+
+fn select_matching_adapter(
+    instance: &wgpu::Instance,
+    backends: wgpu::Backends,
+    adapter_match: GpuAdapterMatch,
+    surface: Option<&wgpu::Surface<'_>>,
+) -> Option<wgpu::Adapter> {
+    let candidates = instance.enumerate_adapters(backends);
+    for adapter in candidates {
+        if let Some(surf) = surface {
+            if !adapter.is_surface_supported(surf) {
+                continue;
+            }
+        }
+        let Some(id) = query_vulkan_device_id(&adapter) else {
+            continue;
+        };
+        let matched = match adapter_match {
+            GpuAdapterMatch::Auto => false,
+            GpuAdapterMatch::Luid(luid) => id.device_luid == Some(luid),
+            GpuAdapterMatch::Uuid(uuid) => id.device_uuid == uuid,
+        };
+        if matched {
+            return Some(adapter);
+        }
+    }
+    None
+}
+
+fn request_device_with_external_memory(
+    adapter: &wgpu::Adapter,
+    desc: &wgpu::DeviceDescriptor<'_>,
+) -> Result<(wgpu::Device, wgpu::Queue, bool), RenderError> {
+    use ash::vk;
+
+    // Attempt to open a Vulkan logical device with external memory extensions enabled.
+    let vk_attempt: Option<Result<(wgpu::Device, wgpu::Queue, bool), RenderError>> = unsafe {
+        adapter.as_hal::<wgpu::hal::api::Vulkan, _, _>(|hal_adapter| {
+            let hal_adapter = hal_adapter?;
+            let caps = hal_adapter.physical_device_capabilities();
+
+            #[cfg(windows)]
+            let platform_ext = ash::khr::external_memory_win32::NAME;
+            #[cfg(unix)]
+            let platform_ext = ash::khr::external_memory_fd::NAME;
+            #[cfg(not(any(windows, unix)))]
+            return None;
+
+            if !caps.supports_extension(platform_ext) {
+                return None;
+            }
+
+            let mut enabled_exts = hal_adapter.required_device_extensions(desc.required_features);
+            for ext in [
+                ash::khr::external_memory::NAME,
+                ash::khr::get_memory_requirements2::NAME,
+                ash::khr::dedicated_allocation::NAME,
+                platform_ext,
+            ] {
+                if caps.supports_extension(ext) && !enabled_exts.contains(&ext) {
+                    enabled_exts.push(ext);
+                }
+            }
+
+            let mut enabled_phd_features =
+                hal_adapter.physical_device_features(&enabled_exts, desc.required_features);
+
+            let family_index = 0u32;
+            let priorities = [1.0f32];
+            let family_info = vk::DeviceQueueCreateInfo::default()
+                .queue_family_index(family_index)
+                .queue_priorities(&priorities);
+            let family_infos = [family_info];
+            let ext_ptrs: Vec<*const std::ffi::c_char> =
+                enabled_exts.iter().map(|s| s.as_ptr()).collect();
+
+            let pre_info = vk::DeviceCreateInfo::default()
+                .queue_create_infos(&family_infos)
+                .enabled_extension_names(&ext_ptrs);
+            let create_info = enabled_phd_features.add_to_device_create(pre_info);
+
+            let raw_inst = hal_adapter.shared_instance().raw_instance();
+            let phys_dev = hal_adapter.raw_physical_device();
+            let raw_device = match raw_inst.create_device(phys_dev, &create_info, None) {
+                Ok(d) => d,
+                Err(_) => return None,
+            };
+
+            let open_dev = match hal_adapter.device_from_raw(
+                raw_device.clone(),
+                None,
+                &enabled_exts,
+                desc.required_features,
+                &desc.memory_hints,
+                family_index,
+                0,
+            ) {
+                Ok(d) => d,
+                Err(_) => {
+                    raw_device.destroy_device(None);
+                    return None;
+                }
+            };
+
+            match adapter.create_device_from_hal::<wgpu::hal::api::Vulkan>(open_dev, desc, None) {
+                Ok((device, queue)) => Some(Ok((device, queue, true))),
+                Err(e) => Some(Err(RenderError::DeviceRequest(e.to_string()))),
+            }
+        })
+    };
+
+    if let Some(Ok(res)) = vk_attempt {
+        return Ok(res);
+    }
+
+    let (device, queue) = pollster::block_on(adapter.request_device(desc, None))
+        .map_err(|e| RenderError::DeviceRequest(e.to_string()))?;
+    Ok((device, queue, false))
+}
+
 fn profiling_enabled() -> bool {
     std::env::var_os("TESSERA_PROFILE").is_some()
 }
@@ -307,6 +516,7 @@ impl Renderer {
         let font_handle = font_handle.unwrap_or_else(|| std::thread::spawn(FontAtlas::new));
         let power_preference = preferred_power_preference();
 
+        let adapter_match = effective_adapter_match(renderer_config.adapter_match);
         let mut instance = create_fast_instance(transparent, renderer_config.backend);
         let t_inst = t0.elapsed();
         let mut surface = instance
@@ -314,50 +524,57 @@ impl Renderer {
             .map_err(|e| RenderError::SurfaceCreation(e.to_string()))?;
         let t_surf = t0.elapsed();
 
-        let adapter = match pollster::block_on(instance.request_adapter(
-            &wgpu::RequestAdapterOptions {
+        let adapter = if adapter_match != GpuAdapterMatch::Auto {
+            let match_backends = if renderer_config.backend == GpuBackend::Auto {
+                wgpu::Backends::VULKAN
+            } else {
+                wgpu::Backends::all()
+            };
+            select_matching_adapter(&instance, match_backends, adapter_match, Some(&surface))
+                .ok_or(RenderError::NoAdapter)?
+        } else {
+            match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference,
                 compatible_surface: Some(&surface),
                 force_fallback_adapter: false,
-            },
-        )) {
-            Some(a) => a,
-            None => {
-                // Fallback to DX12 / all primary backends if the fast backend is unavailable.
-                let fallback_backends = if cfg!(windows) {
-                    wgpu::Backends::DX12 | wgpu::Backends::PRIMARY
-                } else {
-                    wgpu::Backends::PRIMARY
-                };
-                instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-                    backends: fallback_backends,
-                    flags: wgpu::InstanceFlags::empty(),
-                    ..Default::default()
-                });
-                surface = instance
-                    .create_surface(window)
-                    .map_err(|e| RenderError::SurfaceCreation(e.to_string()))?;
-                pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-                    power_preference,
-                    compatible_surface: Some(&surface),
-                    force_fallback_adapter: false,
-                }))
-                .ok_or(RenderError::NoAdapter)?
+            })) {
+                Some(a) => a,
+                None => {
+                    // Fallback to DX12 / all primary backends if the fast backend is unavailable.
+                    let fallback_backends = if cfg!(windows) {
+                        wgpu::Backends::DX12 | wgpu::Backends::PRIMARY
+                    } else {
+                        wgpu::Backends::PRIMARY
+                    };
+                    instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+                        backends: fallback_backends,
+                        flags: wgpu::InstanceFlags::empty(),
+                        ..Default::default()
+                    });
+                    surface = instance
+                        .create_surface(window)
+                        .map_err(|e| RenderError::SurfaceCreation(e.to_string()))?;
+                    pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                        power_preference,
+                        compatible_surface: Some(&surface),
+                        force_fallback_adapter: false,
+                    }))
+                    .ok_or(RenderError::NoAdapter)?
+                }
             }
         };
         let t_adp = t0.elapsed();
         let adapter_name = if prof { adapter.get_info().name } else { String::new() };
+        let vulkan_device_id = query_vulkan_device_id(&adapter);
 
-        let (device, queue) = pollster::block_on(adapter.request_device(
-            &wgpu::DeviceDescriptor {
-                label: Some("tessera-device"),
-                required_features: wgpu::Features::empty(),
-                required_limits: adapter.limits(),
-                memory_hints: wgpu::MemoryHints::Performance,
-            },
-            None,
-        ))
-        .map_err(|e| RenderError::DeviceRequest(e.to_string()))?;
+        let device_desc = wgpu::DeviceDescriptor {
+            label: Some("tessera-device"),
+            required_features: wgpu::Features::empty(),
+            required_limits: adapter.limits(),
+            memory_hints: wgpu::MemoryHints::Performance,
+        };
+        let (device, queue, vulkan_external_memory_enabled) =
+            request_device_with_external_memory(&adapter, &device_desc)?;
         let t_dev = t0.elapsed();
 
         let caps = surface.get_capabilities(&adapter);
@@ -392,7 +609,19 @@ impl Renderer {
         };
         let fonts = font_handle.join().unwrap_or_else(|_| FontAtlas::new());
         let t_fnt = t0.elapsed();
-        let out = Self::from_target(target, adapter, device, queue, format, width, height, fonts);
+        let out = Self::from_target(
+            instance,
+            target,
+            adapter,
+            device,
+            queue,
+            format,
+            width,
+            height,
+            fonts,
+            vulkan_external_memory_enabled,
+            vulkan_device_id,
+        );
         let t_pipe = t0.elapsed();
         if prof {
             eprintln!(
@@ -419,7 +648,7 @@ impl Renderer {
         let height = height.max(1);
         let font_handle = std::thread::spawn(FontAtlas::new);
         let power_preference = preferred_power_preference();
-        let instance = create_fast_instance(false, GpuBackend::Auto);
+        let mut instance = create_fast_instance(false, GpuBackend::Auto);
         let t_inst = t0.elapsed();
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference,
@@ -432,7 +661,7 @@ impl Renderer {
                 flags: wgpu::InstanceFlags::empty(),
                 ..Default::default()
             });
-            pollster::block_on(fallback.request_adapter(&wgpu::RequestAdapterOptions {
+            let found = pollster::block_on(fallback.request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference,
                 compatible_surface: None,
                 force_fallback_adapter: false,
@@ -443,22 +672,25 @@ impl Renderer {
                     compatible_surface: None,
                     force_fallback_adapter: true,
                 }))
-            })
+            });
+            if found.is_some() {
+                instance = fallback;
+            }
+            found
         })
         .ok_or(RenderError::NoAdapter)?;
         let t_adp = t0.elapsed();
         let adapter_name = if prof { adapter.get_info().name } else { String::new() };
+        let vulkan_device_id = query_vulkan_device_id(&adapter);
 
-        let (device, queue) = pollster::block_on(adapter.request_device(
-            &wgpu::DeviceDescriptor {
-                label: Some("tessera-headless-device"),
-                required_features: wgpu::Features::empty(),
-                required_limits: adapter.limits(),
-                memory_hints: wgpu::MemoryHints::Performance,
-            },
-            None,
-        ))
-        .map_err(|e| RenderError::DeviceRequest(e.to_string()))?;
+        let device_desc = wgpu::DeviceDescriptor {
+            label: Some("tessera-headless-device"),
+            required_features: wgpu::Features::empty(),
+            required_limits: adapter.limits(),
+            memory_hints: wgpu::MemoryHints::Performance,
+        };
+        let (device, queue, vulkan_external_memory_enabled) =
+            request_device_with_external_memory(&adapter, &device_desc)?;
         let t_dev = t0.elapsed();
 
         let format = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -471,7 +703,19 @@ impl Renderer {
         };
         let fonts = font_handle.join().unwrap_or_else(|_| FontAtlas::new());
         let t_fnt = t0.elapsed();
-        let out = Self::from_target(target, adapter, device, queue, format, width, height, fonts);
+        let out = Self::from_target(
+            instance,
+            target,
+            adapter,
+            device,
+            queue,
+            format,
+            width,
+            height,
+            fonts,
+            vulkan_external_memory_enabled,
+            vulkan_device_id,
+        );
         let t_pipe = t0.elapsed();
         if prof {
             eprintln!(
@@ -488,7 +732,9 @@ impl Renderer {
         Ok(out)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn from_target(
+        instance: wgpu::Instance,
         target: RenderTarget,
         adapter: wgpu::Adapter,
         device: wgpu::Device,
@@ -497,6 +743,8 @@ impl Renderer {
         width: u32,
         height: u32,
         fonts: FontAtlas,
+        vulkan_external_memory_enabled: bool,
+        vulkan_device_id: Option<VulkanDeviceId>,
     ) -> Self {
 
         // Shared globals
@@ -791,11 +1039,14 @@ impl Renderer {
         });
 
         Self {
+            instance,
             target,
             adapter,
             device,
             queue,
             format,
+            vulkan_external_memory_enabled,
+            vulkan_device_id,
             quad_globals_buf,
             quad_globals_bg,
             quad_pipeline,
@@ -1034,6 +1285,17 @@ impl Renderer {
         Ok(())
     }
 
+    /// Returns the Vulkan physical device UUID/LUID when running on the Vulkan backend.
+    pub fn vulkan_device_id(&self) -> Option<VulkanDeviceId> {
+        self.vulkan_device_id
+    }
+
+    /// Returns `true` if `VK_KHR_external_memory_win32` / `VK_KHR_external_memory_fd`
+    /// was enabled on the active `VkDevice`.
+    pub fn supports_vulkan_external_memory(&self) -> bool {
+        self.vulkan_external_memory_enabled
+    }
+
     unsafe fn import_vulkan_external_texture(
         &self,
         handle: VulkanExternalHandle,
@@ -1045,6 +1307,52 @@ impl Renderer {
 
         if width == 0 || height == 0 {
             return Err(RenderError::ExternalMemory("Texture dimensions must be > 0".into()));
+        }
+
+        if !self.vulkan_external_memory_enabled {
+            return Err(RenderError::ExternalMemory(
+                "Vulkan external memory device extension is not enabled on this VkDevice".into(),
+            ));
+        }
+
+        #[cfg(windows)]
+        let (handle_type, raw_handle) = match handle {
+            VulkanExternalHandle::Win32Handle(h) if h != 0 => {
+                (vk::ExternalMemoryHandleTypeFlags::OPAQUE_WIN32, h)
+            }
+            VulkanExternalHandle::Win32Handle(_) => {
+                return Err(RenderError::ExternalMemory(
+                    "Invalid null Win32 external memory handle".into(),
+                ));
+            }
+            VulkanExternalHandle::OpaqueFd(_) => {
+                return Err(RenderError::ExternalMemory(
+                    "OPAQUE_FD handles are not supported on Windows; pass Win32Handle".into(),
+                ));
+            }
+        };
+        #[cfg(unix)]
+        let (handle_type, raw_fd) = match handle {
+            VulkanExternalHandle::OpaqueFd(fd) if fd >= 0 => {
+                (vk::ExternalMemoryHandleTypeFlags::OPAQUE_FD, fd)
+            }
+            VulkanExternalHandle::OpaqueFd(_) => {
+                return Err(RenderError::ExternalMemory(
+                    "Invalid negative OPAQUE_FD external memory descriptor".into(),
+                ));
+            }
+            VulkanExternalHandle::Win32Handle(_) => {
+                return Err(RenderError::ExternalMemory(
+                    "Win32Handle is not supported on Unix; pass OpaqueFd".into(),
+                ));
+            }
+        };
+        #[cfg(not(any(windows, unix)))]
+        {
+            let _ = handle;
+            return Err(RenderError::ExternalMemory(
+                "Vulkan external memory import is unsupported on this OS".into(),
+            ));
         }
 
         let vk_format = match format {
@@ -1061,7 +1369,7 @@ impl Renderer {
             }
         };
 
-        let hal_tex: wgpu::hal::vulkan::Texture = unsafe {
+        let (hal_tex, wgpu_usage): (wgpu::hal::vulkan::Texture, wgpu::TextureUsages) = unsafe {
             self.device.as_hal::<wgpu::hal::api::Vulkan, _, _>(|hal_dev| {
                 let Some(hal_dev) = hal_dev else {
                     return Err(RenderError::ExternalMemory(
@@ -1071,36 +1379,103 @@ impl Renderer {
                 let raw_dev = hal_dev.raw_device();
                 let raw_inst = hal_dev.shared_instance().raw_instance();
                 let phys_dev = hal_dev.raw_physical_device();
+                let phys_props = raw_inst.get_physical_device_properties(phys_dev);
 
-                #[cfg(windows)]
-                let (handle_type, raw_handle) = match handle {
-                    VulkanExternalHandle::Win32Handle(h) => {
-                        (vk::ExternalMemoryHandleTypeFlags::OPAQUE_WIN32, h)
-                    }
-                    VulkanExternalHandle::OpaqueFd(_) => {
-                        return Err(RenderError::ExternalMemory(
-                            "OPAQUE_FD handles are not supported on Windows; pass Win32Handle".into(),
-                        ));
-                    }
+                // Query external image format capabilities before creating the image to prevent
+                // driver crashes (0xC0000005) on unsupported usage/dedicated-allocation combos.
+                let full_usage = vk::ImageUsageFlags::SAMPLED
+                    | vk::ImageUsageFlags::COLOR_ATTACHMENT
+                    | vk::ImageUsageFlags::TRANSFER_SRC
+                    | vk::ImageUsageFlags::TRANSFER_DST;
+                let sampled_usage =
+                    vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST;
+
+                let query_ext_props = |usage: vk::ImageUsageFlags| {
+                    let mut ext_fmt_info = vk::PhysicalDeviceExternalImageFormatInfo::default()
+                        .handle_type(handle_type);
+                    let fmt_info = vk::PhysicalDeviceImageFormatInfo2::default()
+                        .push_next(&mut ext_fmt_info)
+                        .format(vk_format)
+                        .ty(vk::ImageType::TYPE_2D)
+                        .tiling(vk::ImageTiling::OPTIMAL)
+                        .usage(usage)
+                        .flags(vk::ImageCreateFlags::empty());
+                    let mut ext_fmt_props = vk::ExternalImageFormatProperties::default();
+                    let mut fmt_props =
+                        vk::ImageFormatProperties2::default().push_next(&mut ext_fmt_props);
+                    let res = raw_inst.get_physical_device_image_format_properties2(
+                        phys_dev,
+                        &fmt_info,
+                        &mut fmt_props,
+                    );
+                    res.map(|()| (fmt_props.image_format_properties, ext_fmt_props.external_memory_properties))
                 };
-                #[cfg(unix)]
-                let (handle_type, raw_fd) = match handle {
-                    VulkanExternalHandle::OpaqueFd(fd) => {
-                        (vk::ExternalMemoryHandleTypeFlags::OPAQUE_FD, fd)
-                    }
-                    VulkanExternalHandle::Win32Handle(_) => {
-                        return Err(RenderError::ExternalMemory(
-                            "Win32Handle is not supported on Unix; pass OpaqueFd".into(),
-                        ));
-                    }
-                };
-                #[cfg(not(any(windows, unix)))]
-                {
-                    let _ = handle;
-                    return Err(RenderError::ExternalMemory(
-                        "Vulkan external memory import is unsupported on this OS".into(),
-                    ));
-                }
+
+                let (chosen_vk_usage, chosen_hal_uses, chosen_wgpu_usage, ext_mem_props) =
+                    if phys_props.api_version >= vk::API_VERSION_1_1 {
+                        if let Ok((img_props, ext_props)) = query_ext_props(full_usage) {
+                            if width > img_props.max_extent.width
+                                || height > img_props.max_extent.height
+                            {
+                                return Err(RenderError::ExternalMemory(format!(
+                                    "External image {width}x{height} exceeds max extent {}x{}",
+                                    img_props.max_extent.width, img_props.max_extent.height
+                                )));
+                            }
+                            if !ext_props
+                                .external_memory_features
+                                .contains(vk::ExternalMemoryFeatureFlags::IMPORTABLE)
+                            {
+                                return Err(RenderError::ExternalMemory(
+                                    "Vulkan physical device does not support importing this image format/handle".into(),
+                                ));
+                            }
+                            (
+                                full_usage,
+                                wgpu::hal::TextureUses::RESOURCE
+                                    | wgpu::hal::TextureUses::COLOR_TARGET,
+                                wgpu::TextureUsages::TEXTURE_BINDING
+                                    | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                                Some(ext_props),
+                            )
+                        } else if let Ok((img_props, ext_props)) = query_ext_props(sampled_usage) {
+                            if width > img_props.max_extent.width
+                                || height > img_props.max_extent.height
+                            {
+                                return Err(RenderError::ExternalMemory(format!(
+                                    "External image {width}x{height} exceeds max extent {}x{}",
+                                    img_props.max_extent.width, img_props.max_extent.height
+                                )));
+                            }
+                            if !ext_props
+                                .external_memory_features
+                                .contains(vk::ExternalMemoryFeatureFlags::IMPORTABLE)
+                            {
+                                return Err(RenderError::ExternalMemory(
+                                    "Vulkan physical device does not support importing this image format/handle".into(),
+                                ));
+                            }
+                            (
+                                sampled_usage,
+                                wgpu::hal::TextureUses::RESOURCE,
+                                wgpu::TextureUsages::TEXTURE_BINDING,
+                                Some(ext_props),
+                            )
+                        } else {
+                            return Err(RenderError::ExternalMemory(format!(
+                                "External image format {vk_format:?} with handle type {handle_type:?} is unsupported"
+                            )));
+                        }
+                    } else {
+                        (
+                            full_usage,
+                            wgpu::hal::TextureUses::RESOURCE
+                                | wgpu::hal::TextureUses::COLOR_TARGET,
+                            wgpu::TextureUsages::TEXTURE_BINDING
+                                | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                            None,
+                        )
+                    };
 
                 let mut ext_info =
                     vk::ExternalMemoryImageCreateInfo::default().handle_types(handle_type);
@@ -1117,12 +1492,7 @@ impl Renderer {
                     .array_layers(1)
                     .samples(vk::SampleCountFlags::TYPE_1)
                     .tiling(vk::ImageTiling::OPTIMAL)
-                    .usage(
-                        vk::ImageUsageFlags::SAMPLED
-                            | vk::ImageUsageFlags::COLOR_ATTACHMENT
-                            | vk::ImageUsageFlags::TRANSFER_SRC
-                            | vk::ImageUsageFlags::TRANSFER_DST,
-                    )
+                    .usage(chosen_vk_usage)
                     .sharing_mode(vk::SharingMode::EXCLUSIVE)
                     .initial_layout(vk::ImageLayout::UNDEFINED);
 
@@ -1130,7 +1500,29 @@ impl Renderer {
                     .create_image(&img_info, None)
                     .map_err(|e| RenderError::ExternalMemory(format!("vkCreateImage failed: {e}")))?;
 
-                let reqs = raw_dev.get_image_memory_requirements(image);
+                let (reqs, requires_dedicated, prefers_dedicated) =
+                    if phys_props.api_version >= vk::API_VERSION_1_1 {
+                        let req_info = vk::ImageMemoryRequirementsInfo2::default().image(image);
+                        let mut ded_reqs = vk::MemoryDedicatedRequirements::default();
+                        let mut reqs2 =
+                            vk::MemoryRequirements2::default().push_next(&mut ded_reqs);
+                        raw_dev.get_image_memory_requirements2(&req_info, &mut reqs2);
+                        (
+                            reqs2.memory_requirements,
+                            ded_reqs.requires_dedicated_allocation == vk::TRUE,
+                            ded_reqs.prefers_dedicated_allocation == vk::TRUE,
+                        )
+                    } else {
+                        (raw_dev.get_image_memory_requirements(image), false, false)
+                    };
+
+                if reqs.size == 0 {
+                    raw_dev.destroy_image(image, None);
+                    return Err(RenderError::ExternalMemory(
+                        "Vulkan image reported zero memory requirement size".into(),
+                    ));
+                }
+
                 let mem_props = raw_inst.get_physical_device_memory_properties(phys_dev);
                 let mut chosen_type: Option<u32> = None;
                 for i in 0..mem_props.memory_type_count {
@@ -1154,24 +1546,46 @@ impl Renderer {
                     ));
                 };
 
-                #[cfg(windows)]
-                let mut import_info = vk::ImportMemoryWin32HandleInfoKHR::default()
-                    .handle_type(handle_type)
-                    .handle(raw_handle as vk::HANDLE);
-                #[cfg(unix)]
-                let mut import_info = vk::ImportMemoryFdInfoKHR::default()
-                    .handle_type(handle_type)
-                    .fd(raw_fd);
+                let dedicated_only = ext_mem_props.is_some_and(|p| {
+                    p.external_memory_features
+                        .contains(vk::ExternalMemoryFeatureFlags::DEDICATED_ONLY)
+                });
+                let try_dedicated = dedicated_only || requires_dedicated || prefers_dedicated;
 
-                let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().image(image);
-                let alloc_info = vk::MemoryAllocateInfo::default()
-                    .push_next(&mut import_info)
-                    .push_next(&mut dedicated)
-                    .allocation_size(reqs.size)
-                    .memory_type_index(mem_type_idx);
+                let try_allocate = |with_dedicated: bool| -> Result<vk::DeviceMemory, vk::Result> {
+                    #[cfg(windows)]
+                    let mut import_info = vk::ImportMemoryWin32HandleInfoKHR::default()
+                        .handle_type(handle_type)
+                        .handle(raw_handle as vk::HANDLE);
+                    #[cfg(unix)]
+                    let mut import_info = vk::ImportMemoryFdInfoKHR::default()
+                        .handle_type(handle_type)
+                        .fd(raw_fd);
 
-                let memory = match raw_dev.allocate_memory(&alloc_info, None) {
+                    let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().image(image);
+                    let mut alloc_info = vk::MemoryAllocateInfo::default()
+                        .push_next(&mut import_info)
+                        .allocation_size(reqs.size)
+                        .memory_type_index(mem_type_idx);
+                    if with_dedicated {
+                        alloc_info = alloc_info.push_next(&mut dedicated);
+                    }
+                    raw_dev.allocate_memory(&alloc_info, None)
+                };
+
+                let memory = match try_allocate(try_dedicated) {
                     Ok(m) => m,
+                    Err(e) if try_dedicated && !dedicated_only && !requires_dedicated => {
+                        match try_allocate(false) {
+                            Ok(m) => m,
+                            Err(e2) => {
+                                raw_dev.destroy_image(image, None);
+                                return Err(RenderError::ExternalMemory(format!(
+                                    "vkAllocateMemory (import) failed (dedicated={e}, non-dedicated={e2})"
+                                )));
+                            }
+                        }
+                    }
                     Err(e) => {
                         raw_dev.destroy_image(image, None);
                         return Err(RenderError::ExternalMemory(format!(
@@ -1199,7 +1613,7 @@ impl Renderer {
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
                     format,
-                    usage: wgpu::hal::TextureUses::RESOURCE | wgpu::hal::TextureUses::COLOR_TARGET,
+                    usage: chosen_hal_uses,
                     memory_flags: wgpu::hal::MemoryFlags::empty(),
                     view_formats: vec![],
                 };
@@ -1210,10 +1624,13 @@ impl Renderer {
                     dev_clone.free_memory(memory, None);
                 });
 
-                Ok(wgpu::hal::vulkan::Device::texture_from_raw(
-                    image,
-                    &hal_desc,
-                    Some(drop_cb),
+                Ok((
+                    wgpu::hal::vulkan::Device::texture_from_raw(
+                        image,
+                        &hal_desc,
+                        Some(drop_cb),
+                    ),
+                    chosen_wgpu_usage,
                 ))
             })
         }?;
@@ -1229,7 +1646,7 @@ impl Renderer {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage: wgpu_usage,
             view_formats: &[],
         };
 
@@ -1462,6 +1879,17 @@ impl Renderer {
 
     fn prepare_batches(&mut self, list: &DrawList, time: f32, scale_factor: f32) -> (u32, u32) {
         let (surf_w, surf_h) = self.surface_size();
+        self.prepare_batches_for_size(list, surf_w, surf_h, time, scale_factor)
+    }
+
+    fn prepare_batches_for_size(
+        &mut self,
+        list: &DrawList,
+        surf_w: u32,
+        surf_h: u32,
+        time: f32,
+        scale_factor: f32,
+    ) -> (u32, u32) {
         if surf_w == 0 || surf_h == 0 {
             return (0, 0);
         }
@@ -1872,6 +2300,119 @@ impl Renderer {
         pass.set_pipeline(&self.radial_pipeline);
         pass.set_bind_group(0, bg, &[]);
         pass.draw(0..3, 0..1);
+    }
+
+    /// Creates a secondary window surface sharing this `Renderer`'s device, pipelines,
+    /// font atlas, and registered GPU textures.
+    pub fn create_secondary_surface(
+        &self,
+        window: Arc<Window>,
+        transparent: bool,
+        present_mode: PresentMode,
+    ) -> Result<SecondarySurface, RenderError> {
+        let size = window.inner_size();
+        let width = size.width.max(1);
+        let height = size.height.max(1);
+        let surface = self
+            .instance
+            .create_surface(window)
+            .map_err(|e| RenderError::SurfaceCreation(e.to_string()))?;
+        let caps = surface.get_capabilities(&self.adapter);
+        let format = if caps.formats.contains(&self.format) {
+            self.format
+        } else {
+            caps.formats
+                .iter()
+                .copied()
+                .find(|f| f.is_srgb())
+                .unwrap_or(caps.formats[0])
+        };
+        let alpha_mode = pick_alpha_mode(&caps.alpha_modes, transparent);
+        let pm = pick_present_mode(&caps.present_modes, present_mode);
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format,
+            width,
+            height,
+            present_mode: pm,
+            alpha_mode,
+            view_formats: vec![],
+            desired_maximum_frame_latency: 2,
+        };
+        surface.configure(&self.device, &config);
+        Ok(SecondarySurface {
+            surface,
+            config,
+            supported_alpha_modes: caps.alpha_modes,
+            width,
+            height,
+        })
+    }
+
+    /// Resizes and reconfigures a [`SecondarySurface`].
+    pub fn resize_secondary_surface(
+        &self,
+        sec: &mut SecondarySurface,
+        width: u32,
+        height: u32,
+    ) {
+        let w = width.max(1);
+        let h = height.max(1);
+        if w == sec.width && h == sec.height {
+            return;
+        }
+        sec.width = w;
+        sec.height = h;
+        sec.config.width = w;
+        sec.config.height = h;
+        sec.surface.configure(&self.device, &sec.config);
+    }
+
+    /// Renders a `DrawList` directly into a [`SecondarySurface`] sharing all GPU assets.
+    pub fn render_to_secondary_surface(
+        &mut self,
+        sec: &mut SecondarySurface,
+        list: &DrawList,
+        time: f32,
+        scale_factor: f32,
+    ) {
+        let (surf_w, surf_h) =
+            self.prepare_batches_for_size(list, sec.width, sec.height, time, scale_factor);
+        if surf_w == 0 || surf_h == 0 {
+            return;
+        }
+        let frame = match sec.surface.get_current_texture() {
+            Ok(f) => f,
+            Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
+                sec.surface.configure(&self.device, &sec.config);
+                return;
+            }
+            Err(_) => return,
+        };
+        let view = frame
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let transparent = matches!(
+            sec.config.alpha_mode,
+            wgpu::CompositeAlphaMode::PreMultiplied | wgpu::CompositeAlphaMode::PostMultiplied
+        ) && sec
+            .supported_alpha_modes
+            .iter()
+            .any(|m| *m == sec.config.alpha_mode);
+        let clear = if transparent {
+            [0.0, 0.0, 0.0, 0.0]
+        } else {
+            let c = list.clear_color.to_linear_array();
+            [c[0], c[1], c[2], 1.0]
+        };
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("tessera-secondary-encoder"),
+            });
+        self.record_pass(&mut encoder, &view, clear, surf_w, surf_h);
+        self.queue.submit(std::iter::once(encoder.finish()));
+        frame.present();
     }
 
     pub fn render(&mut self, list: &DrawList, time: f32, scale_factor: f32) {
@@ -2408,5 +2949,44 @@ mod tests {
         renderer.replace_external_texture(id, green_tex, true);
         let rgba = renderer.render_to_rgba(&list, 0.0, 1.0).expect("readback green");
         assert!(rgba[0] < 20 && rgba[1] > 220 && rgba[2] < 20, "expected green, got {:?}", &rgba[..4]);
+    }
+
+    #[test]
+    fn parse_hex_bytes_for_luid_and_uuid_matching() {
+        let luid = parse_hex_bytes::<8>("0123456789abcdef").expect("valid 8-byte LUID");
+        assert_eq!(luid, [0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef]);
+        let uuid = parse_hex_bytes::<16>("00112233-4455-6677-8899-aabbccddeeff").expect("valid UUID");
+        assert_eq!(uuid[0], 0x00);
+        assert_eq!(uuid[15], 0xff);
+        assert!(parse_hex_bytes::<8>("too-short").is_none());
+        assert!(parse_hex_bytes::<8>("zzzzzzzzzzzzzzzz").is_none());
+    }
+
+    #[test]
+    fn vulkan_external_memory_rejects_invalid_inputs_safely() {
+        let mut renderer = Renderer::new_headless(16, 16).expect("headless renderer");
+        // Zero dimensions must return Err instead of crashing drivers
+        let err_dim = unsafe {
+            renderer.register_vulkan_external_texture(
+                VulkanExternalHandle::Win32Handle(123),
+                0,
+                16,
+                wgpu::TextureFormat::Rgba8Unorm,
+                true,
+            )
+        };
+        assert!(matches!(err_dim, Err(RenderError::ExternalMemory(_))));
+
+        // Null handle must return Err instead of dereferencing 0x0 in driver (0xC0000005)
+        let err_null = unsafe {
+            renderer.register_vulkan_external_texture(
+                VulkanExternalHandle::Win32Handle(0),
+                16,
+                16,
+                wgpu::TextureFormat::Rgba8Unorm,
+                true,
+            )
+        };
+        assert!(matches!(err_null, Err(RenderError::ExternalMemory(_))));
     }
 }

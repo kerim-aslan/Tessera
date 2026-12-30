@@ -53,14 +53,43 @@ pub struct PenEvent {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PointerEvent {
     Moved(Point),
-    Pressed { button: MouseButton, position: Point },
-    Released { button: MouseButton, position: Point },
-    Wheel { delta_x: f32, delta_y: f32 },
+    Pressed {
+        button: MouseButton,
+        position: Point,
+        click_count: u8,
+    },
+    Released {
+        button: MouseButton,
+        position: Point,
+    },
+    Wheel {
+        delta_x: f32,
+        delta_y: f32,
+    },
     Pen(PenEvent),
     Left,
 }
 
 impl PointerEvent {
+    /// Constructs a single-click [`PointerEvent::Pressed`] event (`click_count: 1`).
+    #[inline]
+    pub fn pressed(button: MouseButton, position: Point) -> Self {
+        Self::Pressed {
+            button,
+            position,
+            click_count: 1,
+        }
+    }
+
+    /// Returns the consecutive click count for `Pressed` events (`0` otherwise).
+    #[inline]
+    pub fn click_count(&self) -> u8 {
+        match self {
+            Self::Pressed { click_count, .. } => *click_count,
+            _ => 0,
+        }
+    }
+
     /// Returns the normalized pressure for this pointer event (`1.0` for non-pen events).
     pub fn pressure(&self) -> f32 {
         match self {
@@ -186,7 +215,21 @@ impl Key {
 
 #[cfg(test)]
 mod tests {
-    use super::Key;
+    use super::{Key, MouseButton, Point, PointerEvent};
+
+    #[test]
+    fn pointer_event_click_count_and_helper() {
+        let single = PointerEvent::pressed(MouseButton::Left, Point::new(10.0, 20.0));
+        assert_eq!(single.click_count(), 1);
+        let dbl = PointerEvent::Pressed {
+            button: MouseButton::Left,
+            position: Point::new(10.0, 20.0),
+            click_count: 2,
+        };
+        assert_eq!(dbl.click_count(), 2);
+        assert_eq!(PointerEvent::Moved(Point::ZERO).click_count(), 0);
+        assert_eq!(PointerEvent::Left.click_count(), 0);
+    }
 
     #[test]
     fn function_and_numpad_keys() {

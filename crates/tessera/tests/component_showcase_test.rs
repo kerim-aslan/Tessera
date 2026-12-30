@@ -103,6 +103,7 @@ fn click(rt: &mut TessRuntime, b: &Bindings, pos: Point) -> Vec<tessera::ui::Act
         PointerEvent::Pressed {
             button: MouseButton::Left,
             position: pos,
+            click_count: 1,
         },
         b,
     );

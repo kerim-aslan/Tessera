@@ -2,13 +2,14 @@
 //! virtualized data, canvas, and history primitives:
 //! `virtual_grid`, `curve_editor`, `sparkline` (`mini_chart`), `node_graph`, and `history_list`.
 
-use tessera_core::{Border, Color, Point, Rect};
+use tessera_core::{Border, Color, Key, Point, Rect};
 use tessera_render::{FontKind, Painter};
 use tessera_theme::Theme;
 
 use crate::icons::draw_named_icon;
 use crate::tree::{
-    CurveEditorState, HistoryListState, NodeGraphState, SparklineState, VirtualGridState,
+    CurveEditorState, CurvePoint, HistoryListState, NodeGraphState, SparklineState, TangentMode,
+    VirtualGridState,
 };
 use crate::virtual_scroll::VirtualWindow;
 
@@ -170,9 +171,50 @@ pub enum CurveHit {
     Point(usize),
     OutHandle(usize),
     InHandle(usize),
+    ChannelPoint { channel: usize, point: usize },
+    ChannelOutHandle { channel: usize, point: usize },
+    ChannelInHandle { channel: usize, point: usize },
 }
 
 pub fn curve_editor_hit_test(rect: Rect, state: &CurveEditorState, pos: Point) -> Option<CurveHit> {
+    if !state.channels.is_empty() {
+        // Test active channel first so its handles win overlap ties
+        let order = std::iter::once(state.active_channel)
+            .chain((0..state.channels.len()).filter(|&c| c != state.active_channel));
+        for ci in order {
+            let Some(ch) = state.channels.get(ci) else {
+                continue;
+            };
+            if !ch.visible || ch.locked {
+                continue;
+            }
+            for (i, pt) in ch.points.iter().enumerate() {
+                let sp = curve_to_screen(rect, state, pt.x, pt.y);
+                if (pos.x - sp.x).hypot(pos.y - sp.y) <= 10.0 {
+                    return Some(CurveHit::ChannelPoint {
+                        channel: ci,
+                        point: i,
+                    });
+                }
+                let op = curve_to_screen(rect, state, pt.x + pt.out_dx, pt.y + pt.out_dy);
+                if (pos.x - op.x).hypot(pos.y - op.y) <= 8.0 {
+                    return Some(CurveHit::ChannelOutHandle {
+                        channel: ci,
+                        point: i,
+                    });
+                }
+                let ip = curve_to_screen(rect, state, pt.x + pt.in_dx, pt.y + pt.in_dy);
+                if (pos.x - ip.x).hypot(pos.y - ip.y) <= 8.0 {
+                    return Some(CurveHit::ChannelInHandle {
+                        channel: ci,
+                        point: i,
+                    });
+                }
+            }
+        }
+        return None;
+    }
+
     for (i, pt) in state.points.iter().enumerate() {
         let sp = curve_to_screen(rect, state, pt.x, pt.y);
         if (pos.x - sp.x).hypot(pos.y - sp.y) <= 10.0 {
@@ -188,6 +230,217 @@ pub fn curve_editor_hit_test(rect: Rect, state: &CurveEditorState, pos: Point) -
         }
     }
     None
+}
+
+/// Applies tangent handle rules (`Auto`, `Vector`, `Free`, `Aligned`) to a point slice.
+pub fn curve_editor_apply_tangent_mode(points: &mut [CurvePoint], idx: usize, mode: TangentMode) {
+    let len = points.len();
+    if idx >= len {
+        return;
+    }
+    let prev = idx.checked_sub(1).and_then(|i| points.get(i)).copied();
+    let next = points.get(idx + 1).copied();
+    let pt = &mut points[idx];
+    pt.mode = mode;
+    match mode {
+        TangentMode::Free => {}
+        TangentMode::Aligned => {
+            let out_len = pt.out_dx.hypot(pt.out_dy).max(1e-4);
+            let in_len = pt.in_dx.hypot(pt.in_dy).max(1e-4);
+            let dir_x = pt.out_dx / out_len;
+            let dir_y = pt.out_dy / out_len;
+            pt.in_dx = -dir_x * in_len;
+            pt.in_dy = -dir_y * in_len;
+        }
+        TangentMode::Vector => {
+            if let Some(p) = prev {
+                pt.in_dx = (p.x - pt.x) / 3.0;
+                pt.in_dy = (p.y - pt.y) / 3.0;
+            }
+            if let Some(n) = next {
+                pt.out_dx = (n.x - pt.x) / 3.0;
+                pt.out_dy = (n.y - pt.y) / 3.0;
+            }
+        }
+        TangentMode::Auto => {
+            let slope = match (prev, next) {
+                (Some(p), Some(n)) => {
+                    let dx = (n.x - p.x).max(1e-4);
+                    (n.y - p.y) / dx
+                }
+                _ => 0.0,
+            };
+            let in_dx = prev
+                .map(|p| -((pt.x - p.x) * 0.35).max(0.02))
+                .unwrap_or(-0.1);
+            let out_dx = next
+                .map(|n| ((n.x - pt.x) * 0.35).max(0.02))
+                .unwrap_or(0.1);
+            pt.in_dx = in_dx;
+            pt.in_dy = in_dx * slope;
+            pt.out_dx = out_dx;
+            pt.out_dy = out_dx * slope;
+        }
+    }
+}
+
+/// Inserts a new control point sorted by `x` into the active channel (or `state.points`)
+/// and selects it. Returns the inserted index.
+pub fn curve_editor_add_point(state: &mut CurveEditorState, x: f32, y: f32) -> usize {
+    let pt = CurvePoint::new(
+        x.clamp(state.min_x, state.max_x),
+        y.clamp(state.min_y, state.max_y),
+    );
+    let points = if let Some(ch) = state.channels.get_mut(state.active_channel) {
+        &mut ch.points
+    } else {
+        &mut state.points
+    };
+    let pos = points
+        .iter()
+        .position(|p| p.x > pt.x)
+        .unwrap_or(points.len());
+    points.insert(pos, pt);
+    curve_editor_apply_tangent_mode(points, pos, TangentMode::Auto);
+    state.selected_point = Some(pos);
+    pos
+}
+
+/// Deletes the currently selected control point (keeping at least 2 points if present).
+pub fn curve_editor_delete_selected(state: &mut CurveEditorState) -> bool {
+    let Some(idx) = state.selected_point else {
+        return false;
+    };
+    let points = if let Some(ch) = state.channels.get_mut(state.active_channel) {
+        if ch.locked {
+            return false;
+        }
+        &mut ch.points
+    } else {
+        &mut state.points
+    };
+    if idx >= points.len() || points.len() <= 2 {
+        return false;
+    }
+    points.remove(idx);
+    state.selected_point = Some(idx.min(points.len() - 1));
+    true
+}
+
+/// Reusable drag & keyboard interaction helper for `CurveEditorState`.
+#[derive(Debug, Clone, Default)]
+pub struct CurveEditorDragHelper {
+    pub active: Option<CurveHit>,
+}
+
+impl CurveEditorDragHelper {
+    pub fn new() -> Self {
+        Self { active: None }
+    }
+
+    pub fn on_pointer_down(
+        &mut self,
+        rect: Rect,
+        state: &mut CurveEditorState,
+        pos: Point,
+        click_count: u8,
+    ) -> bool {
+        if let Some(hit) = curve_editor_hit_test(rect, state, pos) {
+            match hit {
+                CurveHit::Point(i) | CurveHit::OutHandle(i) | CurveHit::InHandle(i) => {
+                    state.selected_point = Some(i);
+                }
+                CurveHit::ChannelPoint { channel, point }
+                | CurveHit::ChannelOutHandle { channel, point }
+                | CurveHit::ChannelInHandle { channel, point } => {
+                    state.active_channel = channel;
+                    state.selected_point = Some(point);
+                }
+            }
+            self.active = Some(hit);
+            return true;
+        }
+        if click_count >= 2 && rect.contains(pos) {
+            let (cx, cy) = screen_to_curve(rect, state, pos);
+            curve_editor_add_point(state, cx, cy);
+            return true;
+        }
+        false
+    }
+
+    pub fn on_pointer_move(
+        &mut self,
+        rect: Rect,
+        state: &mut CurveEditorState,
+        pos: Point,
+    ) -> bool {
+        let Some(hit) = self.active else {
+            return false;
+        };
+        let (cx, cy) = screen_to_curve(rect, state, pos);
+        let apply_drag = |points: &mut Vec<CurvePoint>, idx: usize, is_point: bool, is_out: bool| {
+            let Some(pt) = points.get_mut(idx) else {
+                return false;
+            };
+            if is_point {
+                pt.x = cx;
+                pt.y = cy;
+                let mode = pt.mode;
+                if matches!(mode, TangentMode::Auto | TangentMode::Vector) {
+                    curve_editor_apply_tangent_mode(points, idx, mode);
+                }
+                true
+            } else if is_out {
+                pt.out_dx = cx - pt.x;
+                pt.out_dy = cy - pt.y;
+                if pt.mode == TangentMode::Aligned {
+                    let out_len = pt.out_dx.hypot(pt.out_dy).max(1e-4);
+                    let in_len = pt.in_dx.hypot(pt.in_dy).max(1e-4);
+                    pt.in_dx = -(pt.out_dx / out_len) * in_len;
+                    pt.in_dy = -(pt.out_dy / out_len) * in_len;
+                }
+                true
+            } else {
+                pt.in_dx = cx - pt.x;
+                pt.in_dy = cy - pt.y;
+                if pt.mode == TangentMode::Aligned {
+                    let in_len = pt.in_dx.hypot(pt.in_dy).max(1e-4);
+                    let out_len = pt.out_dx.hypot(pt.out_dy).max(1e-4);
+                    pt.out_dx = -(pt.in_dx / in_len) * out_len;
+                    pt.out_dy = -(pt.in_dy / in_len) * out_len;
+                }
+                true
+            }
+        };
+        match hit {
+            CurveHit::Point(i) => apply_drag(&mut state.points, i, true, false),
+            CurveHit::OutHandle(i) => apply_drag(&mut state.points, i, false, true),
+            CurveHit::InHandle(i) => apply_drag(&mut state.points, i, false, false),
+            CurveHit::ChannelPoint { channel, point } => state
+                .channels
+                .get_mut(channel)
+                .is_some_and(|ch| !ch.locked && apply_drag(&mut ch.points, point, true, false)),
+            CurveHit::ChannelOutHandle { channel, point } => state
+                .channels
+                .get_mut(channel)
+                .is_some_and(|ch| !ch.locked && apply_drag(&mut ch.points, point, false, true)),
+            CurveHit::ChannelInHandle { channel, point } => state
+                .channels
+                .get_mut(channel)
+                .is_some_and(|ch| !ch.locked && apply_drag(&mut ch.points, point, false, false)),
+        }
+    }
+
+    pub fn on_pointer_up(&mut self) {
+        self.active = None;
+    }
+
+    pub fn on_key(&mut self, state: &mut CurveEditorState, key: &Key) -> bool {
+        match key {
+            Key::Delete | Key::Backspace => curve_editor_delete_selected(state),
+            _ => false,
+        }
+    }
 }
 
 #[inline]
@@ -229,40 +482,107 @@ pub fn draw_curve_editor(
         }
     }
 
-    // Draw Bezier segments between sorted points
-    for w in state.points.windows(2) {
-        let a = &w[0];
-        let b = &w[1];
-        let p0 = curve_to_screen(rect, state, a.x, a.y);
-        let p1 = curve_to_screen(rect, state, a.x + a.out_dx, a.y + a.out_dy);
-        let p2 = curve_to_screen(rect, state, b.x + b.in_dx, b.y + b.in_dy);
-        let p3 = curve_to_screen(rect, state, b.x, b.y);
-        let mut prev = p0;
-        for step in 1..=20 {
-            let cur = cubic_bezier(p0, p1, p2, p3, step as f32 / 20.0);
-            painter.line(prev, cur, 2.2, p.accent.mul_alpha(alpha));
-            prev = cur;
+    // Draw single-channel or multi-channel (X/Y/Z) F-Curves
+    let draw_single_channel = |painter: &mut Painter<'_>,
+                               points: &[CurvePoint],
+                               color: Color,
+                               is_active_channel: bool| {
+        let thickness = if is_active_channel { 2.3 } else { 1.6 };
+        let ch_alpha = if is_active_channel { alpha } else { alpha * 0.65 };
+        for w in points.windows(2) {
+            let a = &w[0];
+            let b = &w[1];
+            let p0 = curve_to_screen(rect, state, a.x, a.y);
+            let p1 = curve_to_screen(rect, state, a.x + a.out_dx, a.y + a.out_dy);
+            let p2 = curve_to_screen(rect, state, b.x + b.in_dx, b.y + b.in_dy);
+            let p3 = curve_to_screen(rect, state, b.x, b.y);
+            let mut prev = p0;
+            for step in 1..=20 {
+                let cur = cubic_bezier(p0, p1, p2, p3, step as f32 / 20.0);
+                painter.line(prev, cur, thickness, color.mul_alpha(ch_alpha));
+                prev = cur;
+            }
         }
+        for (i, pt) in points.iter().enumerate() {
+            let sp = curve_to_screen(rect, state, pt.x, pt.y);
+            let is_sel = is_active_channel && state.selected_point == Some(i);
+            if is_sel {
+                let op = curve_to_screen(rect, state, pt.x + pt.out_dx, pt.y + pt.out_dy);
+                let ip = curve_to_screen(rect, state, pt.x + pt.in_dx, pt.y + pt.in_dy);
+                painter.line(sp, op, 1.1, p.text_muted.with_alpha(0.75 * alpha));
+                painter.line(sp, ip, 1.1, p.text_muted.with_alpha(0.75 * alpha));
+                painter.fill_rounded(
+                    Rect::new(op.x - 4.0, op.y - 4.0, 8.0, 8.0),
+                    4.0,
+                    p.accent_secondary.mul_alpha(alpha),
+                );
+                painter.fill_rounded(
+                    Rect::new(ip.x - 4.0, ip.y - 4.0, 8.0, 8.0),
+                    4.0,
+                    p.accent_secondary.mul_alpha(alpha),
+                );
+            }
+            let r = if is_active_channel { 5.5 } else { 3.8 };
+            painter
+                .quad(Rect::new(sp.x - r, sp.y - r, r * 2.0, r * 2.0))
+                .fill((if is_sel { color } else { Color::WHITE }).mul_alpha(ch_alpha))
+                .border(1.7, color.mul_alpha(ch_alpha))
+                .radius(r)
+                .draw();
+        }
+    };
+
+    if !state.channels.is_empty() {
+        for (ci, ch) in state.channels.iter().enumerate() {
+            if ch.visible && ci != state.active_channel {
+                draw_single_channel(painter, &ch.points, ch.color, false);
+            }
+        }
+        if let Some(ch) = state.channels.get(state.active_channel) {
+            if ch.visible {
+                draw_single_channel(painter, &ch.points, ch.color, true);
+            }
+        }
+        // Compact channel legend pills (top-left)
+        let mut lx = inner.x + 4.0;
+        for (ci, ch) in state.channels.iter().enumerate() {
+            let pill_w = (ch.label.chars().count() as f32 * 6.5 + 16.0).max(24.0);
+            let pr = Rect::new(lx, inner.y + 2.0, pill_w, 16.0);
+            let active = ci == state.active_channel;
+            painter.fill_rounded(
+                pr,
+                4.0,
+                ch.color.with_alpha((if active { 0.28 } else { 0.12 }) * alpha),
+            );
+            painter.text_centered(
+                &ch.label,
+                pr,
+                9.5,
+                ch.color.mul_alpha(if ch.visible { alpha } else { 0.4 * alpha }),
+                FontKind::Bold,
+            );
+            lx += pill_w + 4.0;
+        }
+    } else {
+        draw_single_channel(painter, &state.points, p.accent, true);
     }
 
-    // Draw tangent handles & control nodes
-    for (i, pt) in state.points.iter().enumerate() {
-        let sp = curve_to_screen(rect, state, pt.x, pt.y);
-        let is_sel = state.selected_point == Some(i);
-        if is_sel {
-            let op = curve_to_screen(rect, state, pt.x + pt.out_dx, pt.y + pt.out_dy);
-            let ip = curve_to_screen(rect, state, pt.x + pt.in_dx, pt.y + pt.in_dy);
-            painter.line(sp, op, 1.1, p.text_muted.with_alpha(0.75 * alpha));
-            painter.line(sp, ip, 1.1, p.text_muted.with_alpha(0.75 * alpha));
-            painter.fill_rounded(Rect::new(op.x - 4.0, op.y - 4.0, 8.0, 8.0), 4.0, p.accent_secondary.mul_alpha(alpha));
-            painter.fill_rounded(Rect::new(ip.x - 4.0, ip.y - 4.0, 8.0, 8.0), 4.0, p.accent_secondary.mul_alpha(alpha));
+    // Synchronized vertical playhead indicator
+    if let Some(ph) = state.playhead {
+        if ph >= state.min_x && ph <= state.max_x {
+            let px = curve_to_screen(rect, state, ph, state.min_y).x;
+            painter.line(
+                Point::new(px, inner.y),
+                Point::new(px, inner.bottom()),
+                1.5,
+                p.accent_secondary.with_alpha(0.9 * alpha),
+            );
+            painter.fill_rounded(
+                Rect::new(px - 4.0, inner.y - 2.0, 8.0, 8.0),
+                4.0,
+                p.accent_secondary.mul_alpha(alpha),
+            );
         }
-        painter
-            .quad(Rect::new(sp.x - 5.5, sp.y - 5.5, 11.0, 11.0))
-            .fill((if is_sel { p.accent } else { Color::WHITE }).mul_alpha(alpha))
-            .border(1.8, p.accent.mul_alpha(alpha))
-            .radius(5.5)
-            .draw();
     }
 }
 

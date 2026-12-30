@@ -209,30 +209,28 @@ impl<'a> Painter<'a> {
         }
         let s = self.scale;
         let phys_size = size * s;
-        let ascent = self.fonts.ascent(kind, size) * s;
-        let mut pen_x = (pos.x * s).round();
-        let baseline_y = (pos.y * s + ascent).round();
         let clip = self.current_clip();
         let tint = color.to_linear_array();
+        let origin_x = (pos.x * s).round();
 
-        for ch in text.chars() {
-            if let Some(g) = self.fonts.glyph(kind, ch, phys_size) {
-                if g.width > 0.0 && g.height > 0.0 {
-                    let x = (pen_x + g.offset_x).round();
-                    let y = (baseline_y + g.offset_y).round();
-                    self.list.commands.push(DrawCommand::Textured {
-                        texture_id: FONT_ATLAS_TEXTURE_ID,
-                        instance: TexturedInstance {
-                            bounds: [x, y, g.width, g.height],
-                            uv_rect: [g.uv_min[0], g.uv_min[1], g.uv_max[0], g.uv_max[1]],
-                            tint,
-                            clip_rect: clip,
-                            extra: [0.0, 1.0, 0.0, 0.0],
-                        },
-                    });
-                }
-                pen_x += g.advance;
-            }
+        let Some((ascent_phys, glyphs)) = self.fonts.shape_run(kind, text, phys_size) else {
+            return;
+        };
+        let baseline_y = (pos.y * s + ascent_phys).round();
+
+        for g in glyphs {
+            let x = (origin_x + g.pen_x + g.offset_x).round();
+            let y = (baseline_y + g.offset_y).round();
+            self.list.commands.push(DrawCommand::Textured {
+                texture_id: FONT_ATLAS_TEXTURE_ID,
+                instance: TexturedInstance {
+                    bounds: [x, y, g.width, g.height],
+                    uv_rect: [g.uv_min[0], g.uv_min[1], g.uv_max[0], g.uv_max[1]],
+                    tint,
+                    clip_rect: clip,
+                    extra: [0.0, 1.0, 0.0, 0.0],
+                },
+            });
         }
     }
 

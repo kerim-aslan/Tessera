@@ -16,7 +16,7 @@ use tessera_core::MemoryClipboard;
 use tessera_core::{
     ClipboardProvider, Color, CursorIcon, HitTestRegion, PlatformWindow, Point, Size,
 };
-pub use tessera_core::{CursorGrabMode, GpuBackend, PresentMode};
+pub use tessera_core::{CursorGrabMode, GpuAdapterMatch, GpuBackend, PresentMode};
 use winit::window::{CursorGrabMode as WinitGrabMode, CursorIcon as WinitCursor, Window};
 pub use winit::window::ResizeDirection;
 
